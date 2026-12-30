@@ -36,12 +36,13 @@
 #include "soc/gpio_sig_map.h"
 #include "soc/gpio_reg.h"
 #include "crc_fast.h"
+#include "parlio_pins.h"
 
 /* ------------------------------------------------------------ routing */
 /* Default pads: header pads on the ESP32-C5-DevKitC-1 and the XIAO ESP32-C5 (not USB 13/14, flash/PSRAM 15-22,
  * UART0 11/12, RGB LED 27, BOOT 28).  Measured loopback consistency (same DIAG signal on all lines):
  * GPIO 0-10, 23, 24 agree 100 %, GPIO 25 only 98.2 %, GPIO 26 94.8 % -> not used.  PPINS changes them. */
-static int8_t pc_pins[8] = {0, 1, 3, 4, 5, 7, 10, 23};
+static int8_t pc_pins[8] = PARLIO_PINS_DEFAULT;
 static uint8_t pc_map[8] = {6, 7, 8, 9, 16, 17, 18, 19}; /* PMAP: data line k <- MODEM_DIAG[pc_map[k]] (default I[9:6], Q[9:6]) */
 static unsigned pc_drive = 0;                             /* PDRIVE: GPIO_DRIVE_CAP_0..3 */
 static int pc_lsb = -1;                                   /* PLSB: window I[lsb+3:lsb]; -1 = AUTO (level check before a run) */

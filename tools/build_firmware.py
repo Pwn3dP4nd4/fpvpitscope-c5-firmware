@@ -41,12 +41,15 @@ def main():
     if output.exists():
         parser.error(f'Output already exists: {output}; choose a fresh artifact directory')
     env = dict(os.environ, IDF_PY_BUILD_JOBS=str(args.jobs), IDF_COMPONENT_MANAGER='1' if profile.get('streaming') else '0')
+    defaults = profile.get('sdkconfig', 'sdkconfig.defaults.' + profile['target'])
+    if isinstance(defaults, str):
+        defaults = [defaults]
     command = [sys.executable, str(Path(sdk) / 'tools/idf.py')]
     if profile['preview']:
         command.append('--preview')
     command += ['-C', str(ROOT), '-B', str(build), '-DIDF_TARGET=' + profile['target'],
                 '-DSDKCONFIG=' + str(build / 'sdkconfig'),
-                '-DSDKCONFIG_DEFAULTS=' + str(ROOT / profile.get('sdkconfig', 'sdkconfig.defaults.' + profile['target'])),
+                '-DSDKCONFIG_DEFAULTS=' + ';'.join(str(ROOT / name) for name in defaults),
                 '-DESP_SDR_STREAMING=' + ('ON' if profile.get('streaming') else 'OFF')]
     if not profile.get('streaming'):
         command += ['-DRING_PROBE=OFF', '-DSAMPLE_RATE_PROBE=OFF', '-DFILTER_REGISTER_PROBE=OFF',
