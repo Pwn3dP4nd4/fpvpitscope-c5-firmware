@@ -129,10 +129,10 @@ cd "$fw\build-esp32c5-wtdkp4c5-s1-sdiotest"; & $py -m esptool --chip esp32c5 -p 
 **P4**, en modo de grabación. Si la variante no es la del chip, esptool se niega; no usar `--force`:
 
 ```powershell
-cd "$fw\p4\build-rev1"; & $py -m esptool --chip esp32p4 -p $p4 -b 460800 --before no-reset --after no-reset write-flash "@flash_args"
+cd "$fw\p4\build-rev3"; & $py -m esptool --chip esp32p4 -p $p4 -b 460800 --before no-reset --after no-reset write-flash "@flash_args"
 ```
 
-(Para un módulo N16R32X, `build-rev3`.) Al final, quitar el puente de P4_EN y volver a alimentar la placa.
+(Es la del módulo N16R32X; para un N16R32, `build-rev1`.) Al final, quitar el puente de P4_EN y volver a alimentar la placa.
 
 ## 6. Medir
 
