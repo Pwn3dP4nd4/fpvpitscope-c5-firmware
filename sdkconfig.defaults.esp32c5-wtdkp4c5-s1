@@ -3,3 +3,7 @@
 CONFIG_ESP_SDR_BOARD_WTDKP4C5_S1=y
 # The protocol also over SDIO to the P4, which takes it to USB (docs/p4-bridge.md)
 CONFIG_ESP_SDR_SDIO=y
+# 4 MB in the chip (ESP32-C5HF4). Two OTA slots, for a future update over USB
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions-wtdkp4c5-s1.csv"

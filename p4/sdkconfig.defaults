@@ -6,3 +6,6 @@ CONFIG_FREERTOS_HZ=1000
 CONFIG_ESP_CONSOLE_UART_DEFAULT=y
 # The reader polls the C5 without a pause on core 0
 # CONFIG_ESP_TASK_WDT_EN is not set
+# Two OTA slots, for a future update over USB
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
