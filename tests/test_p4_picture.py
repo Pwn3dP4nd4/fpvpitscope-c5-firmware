@@ -31,7 +31,7 @@ class Picture(unittest.TestCase):
         cls.exe = str(Path(cls.temp.name) / 'picture')
         subprocess.run(['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-I' + str(ROOT / 'p4/main'),
                         str(ROOT / 'tests/picture_host.c'), str(ROOT / 'p4/main/bridge.c'), str(ROOT / 'p4/main/picture.c'),
-                        '-o', cls.exe], check=True)
+                        '-o', cls.exe, '-lm'], check=True)
 
     @classmethod
     def tearDownClass(cls):
