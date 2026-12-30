@@ -162,6 +162,8 @@ def problems(r):
         out.append(f"USB: {b['bad']} bad and {b['missing']} missing blocks, end {b['why']}")
     if r['usb'] == 'hs' and b['MBps'] < HS_NEED_MBPS:
         out.append(f"USB below {HS_NEED_MBPS:.0f} MB/s")
+    if r['usb'] != 'hs' and b['MBps'] < FS_KBPS / 1000:
+        out.append(f"USB at {b['MBps']:.2f} MB/s, below {FS_KBPS / 1000}: try another USB port of the PC")
     if not r['transport'].startswith('TRANSPORT SDIO') or 'VFM256' not in r['caps'].split():
         out.append('the C5 does not announce VFM256 over SDIO: is its firmware the one of esp32c5-wtdkp4c5-s1?')
     if not v['lines_c5']:

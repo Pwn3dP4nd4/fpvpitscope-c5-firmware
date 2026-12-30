@@ -3,9 +3,10 @@
 El C5 demodula y manda las líneas al P4 por SDIO; el P4 las saca por USB. Para el PC es como hablar con el C5: las mismas
 órdenes y las mismas tramas (`VFL` con su CRC-32), y lo que no es del puente pasa sin tocarlo.
 
-**Probado en una 1V3 el 2026-12-30, por el USB Serial/JTAG** y con un VTX en R6: llega todo sin un solo dato dañado, pero el
-USB da 0,27 MB/s y se esperaba cerca de 1. Con `VFM ... 700` el C5 tiró por eso 4776 de 12225 tramas. La causa no se sabe
-todavía (`-Diagnose`, abajo). El High Speed está sin probar. Las medidas del SDIO: [sdio-speed-test.md](sdio-speed-test.md).
+**Probado en una 1V3 el 2026-12-30, por el USB Serial/JTAG** y con un VTX en R6: llega todo sin un solo dato dañado. El
+USB da 0,96 MB/s o solo 0,27 según el puerto del PC: en este, con dos controladores USB, los del chipset son los lentos. Con
+0,27 el C5 tira parte del vídeo aunque se le pidan 700 kB/s; falta repetir el vídeo por el puerto bueno. El High Speed está
+sin probar. Las medidas del SDIO: [sdio-speed-test.md](sdio-speed-test.md).
 
 ## Por qué USB sale
 
@@ -39,7 +40,8 @@ PC a trozos pequeños o grandes.
 `-DryRun` solo enseña lo que haría. No graba si faltan las copias de fábrica. Los resultados quedan en `medidas\<fecha>-puente`.
 La última línea es `RESULT OK` o lo que no pasa:
 
-- **USB solo** (`P4USB`): ningún bloque perdido ni dañado; por High Speed, 6 MB/s o más.
+- **USB solo** (`P4USB`): ningún bloque perdido ni dañado; por High Speed, 6 MB/s o más. Por Full Speed, 0,7 MB/s o más: si
+  da menos, probar otro puerto USB del PC.
 - **Vídeo**: todas las tramas que mandó el C5 llegan al PC con el CRC-32 bien; por High Speed, el C5 tira menos del 0,1 %
   de las líneas.
 

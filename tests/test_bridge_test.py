@@ -121,6 +121,12 @@ class Run(unittest.TestCase):
         self.assertEqual(set(rates), {('driver', 'small'), ('driver', 'large'), ('direct', 'small'), ('direct', 'large')})
         self.assertEqual(sum('MB/s' in t for t in told), 4)
 
+    def test_a_slow_usb_port_of_the_pc_is_told(self):
+        port = FakeBridge(b'jtag')
+        r = self.run_it(port)
+        r['blocks']['MBps'] = 0.27                     # measured on the chipset ports of one PC; 0.96 on the others
+        self.assertEqual(bt.problems(r), ['USB at 0.27 MB/s, below 0.7: try another USB port of the PC'])
+
     def test_a_c5_without_sdio_video_is_told(self):
         port = FakeBridge()
         answer = port.answer
