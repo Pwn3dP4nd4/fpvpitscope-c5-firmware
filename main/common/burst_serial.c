@@ -14,6 +14,9 @@
 #include "hal/usb_serial_jtag_ll.h"
 #endif
 #include "sdkconfig.h"
+#if CONFIG_ESP_SDR_SDIO_TEST
+#include "sdio_link.h"
+#endif
 #if CONFIG_IDF_TARGET_ESP32S2
 #include "esp_private/usb_console.h"
 #endif
@@ -130,8 +133,16 @@ bool burst_serial_stop_requested(void) {
 /* Helpers for long-running commands that must keep receiving while they
  * send (continuous capture, streaming). Active port only. */
 
+#if CONFIG_ESP_SDR_SDIO_TEST
+static bool frames_sdio;
+void burst_serial_frames_to_sdio(bool on) { frames_sdio = on; }
+#endif
+
 /* Non-blocking: returns the number of bytes the hardware FIFO accepted. */
 int IRAM_ATTR burst_serial_try_send(const void *data, size_t size) {
+#if CONFIG_ESP_SDR_SDIO_TEST
+    if (frames_sdio) return sdio_link_write(data, size);
+#endif
     const uint8_t *p = data;
     size_t done = 0;
     if (active_port == BURST_SERIAL_UART) {

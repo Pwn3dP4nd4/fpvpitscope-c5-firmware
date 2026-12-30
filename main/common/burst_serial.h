@@ -31,3 +31,5 @@ void burst_serial_drain_stop(void);
 bool burst_serial_ring_start(const uint8_t *buf, unsigned size, volatile unsigned *head, volatile unsigned *tail);
 void burst_serial_ring_kick(void);
 void burst_serial_ring_stop(void);
+/* CONFIG_ESP_SDR_SDIO_TEST: try_send goes to the SDIO link (sdio_link.h) instead of the active port */
+void burst_serial_frames_to_sdio(bool on);

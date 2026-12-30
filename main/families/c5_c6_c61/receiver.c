@@ -190,6 +190,9 @@ static bool acquire_iq(unsigned n,unsigned divider,unsigned *capture_us) {
 
 #if CONFIG_IDF_TARGET_ESP32C5
 #include "c5_opt.h"        /* ESPsoup extensions (register-level engine, DSP, continuous capture) */
+#if CONFIG_ESP_SDR_SDIO_TEST
+#include "sdio_test.h"
+#endif
 #if defined(C5_GAP_PROBE)
 #include "c5_gap_probe.h"
 #endif
@@ -284,10 +287,16 @@ void app_main(void) {
     (void)usb_serial_jtag_wait_tx_done(pdMS_TO_TICKS(100));
     ESP_ERROR_CHECK(usb_serial_jtag_driver_uninstall());
     burst_serial_init();
+#if CONFIG_ESP_SDR_SDIO_TEST
+    sdt_ready=sdio_link_init();
+#endif
     char line[128];int owner=-1;int64_t lease_deadline=0;
     for(;;) {
         if(esp_timer_get_time()>=lease_deadline)owner=-1;
         int status=burst_serial_poll_line(line,sizeof(line));
+#if CONFIG_ESP_SDR_SDIO_TEST
+        sdio_link_poll();
+#endif
         if(!status){vTaskDelay(1);continue;}
         int port=burst_serial_port();
         if(owner>=0 && owner!=port){reply("ERR busy\n");continue;}
@@ -313,6 +322,9 @@ static void handle_command(char *line) {
     /* ESPsoup extensions first: the three-argument SPEC lives there, the
      * six/seven-argument SPEC below is the shared spectrum protocol. */
     if(opt_command(line))return;
+#if CONFIG_ESP_SDR_SDIO_TEST
+    if(sdio_test_command(line))return;
+#endif
 #if defined(C5_GAP_PROBE)
     if(gap_probe_command(line))return;
 #endif

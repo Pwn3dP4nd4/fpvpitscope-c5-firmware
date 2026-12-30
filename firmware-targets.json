@@ -99,6 +99,15 @@
       "allow_larger_flash": true,
       "preview": false,
       "sdkconfig": ["sdkconfig.defaults.esp32c5", "sdkconfig.defaults.esp32c5-wtdkp4c5-s1"]
+    },
+    {
+      "id": "esp32c5-wtdkp4c5-s1-sdiotest",
+      "target": "esp32c5",
+      "label": "ESP32-C5 of the Wireless-Tag WTDKP4C5-S1, SDIO speed test",
+      "idf_ref": "25fe69f946311abdaf9ad56591f25fedbc20ac98",
+      "allow_larger_flash": true,
+      "preview": false,
+      "sdkconfig": ["sdkconfig.defaults.esp32c5", "sdkconfig.defaults.esp32c5-wtdkp4c5-s1", "sdkconfig.defaults.esp32c5-sdiotest"]
     }
   ],
   "unavailable": {}

@@ -47,6 +47,14 @@ class ParlioPins(unittest.TestCase):
         self.assertEqual(board['sdkconfig'][0], 'sdkconfig.defaults.esp32c5')
         self.assertIn(BOARD + '=y', (ROOT / board['sdkconfig'][-1]).read_text())
 
+    def test_only_the_test_profile_has_the_sdio_test(self):
+        option = 'CONFIG_ESP_SDR_SDIO_TEST=y'
+        with_test = [p['id'] for p in json.loads((ROOT / 'firmware-targets.json').read_text())['profiles']
+                     if isinstance(p.get('sdkconfig'), list) and any(option in (ROOT / d).read_text() for d in p['sdkconfig'])]
+        self.assertEqual(with_test, ['esp32c5-wtdkp4c5-s1-sdiotest'])
+        for name in ROOT.glob('sdkconfig.defaults*'):
+            self.assertEqual(option in name.read_text(), name.name.endswith('-sdiotest'), name.name)
+
 
 if __name__ == '__main__':
     unittest.main()

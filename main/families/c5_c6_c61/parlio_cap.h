@@ -37,6 +37,9 @@
 #include "soc/gpio_reg.h"
 #include "crc_fast.h"
 #include "parlio_pins.h"
+#if CONFIG_ESP_SDR_SDIO_TEST
+#include "sdio_link.h"
+#endif
 
 /* ------------------------------------------------------------ routing */
 /* Default pads: header pads on the ESP32-C5-DevKitC-1 and the XIAO ESP32-C5 (not USB 13/14, flash/PSRAM 15-22,
@@ -950,6 +953,9 @@ static bool vfm_run_p8(vf_t *s) {
             c_drop_seen = dr;
         }
         e.work_cyc += wc;
+#if CONFIG_ESP_SDR_SDIO_TEST
+        ring_pump(); sdio_link_poll();   /* no interrupt feeds the link: every block, not only with a frame */
+#endif
         char l[48]; if (burst_serial_poll_run_line(l, sizeof(l))) break;
         if (st_tail != last_tail || !ring_used()) { last_tail = st_tail; last_progress = esp_timer_get_time(); }
         if (esp_timer_get_time() - last_progress > 2000000) { why = "stalled"; break; }
