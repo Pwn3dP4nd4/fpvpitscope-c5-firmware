@@ -16,9 +16,22 @@ def block(seq, payload=bytes(range(256)) * 4):
     return struct.pack('<5I', *head, check) + payload
 
 
-def vfl(seq, nlines=24, px=256):
+def word_sum(payload):
+    """vfz_sum of demod_dsp.h."""
+    a = b = 0
+    for (w,) in struct.iter_unpack('<I', payload):
+        a = (a + w) & 0xffffffff
+        b = (b + a) & 0xffffffff
+    return a ^ ((b << 16 | b >> 16) & 0xffffffff)
+
+
+def vfl(seq, nlines=24, px=256, name='VFL', check=zlib.crc32):
     payload = bytes((seq + k) & 255 for k in range(nlines * (8 + px)))
-    return f'VFL {seq} 123456789 {nlines} {px} 0 {zlib.crc32(payload):08x} -2100 350 3\n'.encode() + payload
+    return f'{name} {seq} 123456789 {nlines} {px} 0 {check(payload):08x} -2100 350 3\n'.encode() + payload
+
+
+def vfs(seq, nlines=24):
+    return vfl(seq, nlines, name='VFS', check=word_sum)
 
 
 @unittest.skipUnless(shutil.which('cc'), 'Host C compiler unavailable')
@@ -51,6 +64,20 @@ class LinkCheck(unittest.TestCase):
     def test_clean_video_frames(self):
         for chunk in (1, 511, 32768):
             self.check(b''.join(map(vfl, range(9))), chunk, frames=9, lines=9 * 24)
+
+    def test_video_frames_with_the_word_sum(self):
+        for chunk in (1, 511, 32768):
+            self.check(b''.join(map(vfs, range(9))), chunk, frames=9, lines=9 * 24)
+        self.check(vfs(0, 0) + vfs(1) + vfl(2), frames=3, lines=48)
+
+    def test_corrupt_payload_with_the_word_sum(self):
+        good = vfs(1)
+        flipped = bytearray(good); flipped[500] ^= 1
+        head = good.index(b'\n') + 1
+        swapped = good[:head + 8] + good[head + 12:head + 16] + good[head + 8:head + 12] + good[head + 16:]
+        for bad in (bytes(flipped), swapped):
+            self.assertNotEqual(bad, good)
+            self.check(vfs(0) + bad + vfs(2), 511, frames=3, lines=48, crc_err=1)
 
     def test_idle_video_frame_has_no_lines(self):
         self.check(vfl(0, 0) + vfl(1), frames=2, lines=24)

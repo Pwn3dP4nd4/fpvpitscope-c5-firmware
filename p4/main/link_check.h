@@ -2,7 +2,8 @@
  * Copyright (C) 2026 pitscope-c5 contributors
  *
  * Checks the byte stream of the C5: test blocks (sdio_test_proto.h) and the VFL video line frames of
- * docs/espsoup-c5.md.  Every frame has a sequence number and a CRC-32.  Plain C, tested on the host. */
+ * docs/espsoup-c5.md.  Every frame has a sequence number and a CRC-32; VFS frames are VFL frames with the word sum of
+ * VFMZ instead (SDIOVFM 3).  Plain C, tested on the host. */
 #pragma once
 #include <stdbool.h>
 #include <stddef.h>
@@ -26,6 +27,7 @@ typedef struct {
     uint32_t expect;             /* next sequence number */
     uint8_t hdr[128]; unsigned hn;
     uint32_t left, crc, crc_want, nlines;   /* payload being received */
+    bool word_sum; unsigned wn; uint32_t w, sa, sb;   /* VFS: bytes of the word being received, running sums */
     bool skipping;
 } lc_t;
 

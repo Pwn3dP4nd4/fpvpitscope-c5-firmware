@@ -31,7 +31,8 @@ void burst_serial_drain_stop(void);
 bool burst_serial_ring_start(const uint8_t *buf, unsigned size, volatile unsigned *head, volatile unsigned *tail);
 void burst_serial_ring_kick(void);
 void burst_serial_ring_stop(void);
-/* CONFIG_ESP_SDR_SDIO_TEST: where try_send goes: the active port, the SDIO link (sdio_link.h) or nowhere */
-typedef enum { BURST_FRAMES_PORT, BURST_FRAMES_SDIO, BURST_FRAMES_DISCARD } burst_frames_t;
+/* CONFIG_ESP_SDR_SDIO_TEST: where try_send goes: the active port, the SDIO link (sdio_link.h) or nowhere;
+ * SDIO_SUM: SDIO, and VFM checks its frames with the word sum of VFMZ (name VFS) instead of the CRC-32 (VFL) */
+typedef enum { BURST_FRAMES_PORT, BURST_FRAMES_SDIO, BURST_FRAMES_DISCARD, BURST_FRAMES_SDIO_SUM } burst_frames_t;
 void burst_serial_set_frames(burst_frames_t to);
 burst_frames_t burst_serial_frames(void);

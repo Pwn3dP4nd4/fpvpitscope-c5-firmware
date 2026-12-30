@@ -151,6 +151,9 @@ cd $fw; & $py tools\sdio_speed.py --c5 $c5 --p4 $p4 --freq 5800 --out sdio.md
 Barre 20, 40 y 50 MHz, bloques de 1024, 2048 y 3584 bytes, y 4, 8 y 16 buffers. Se cambia con `--clocks`, `--blocks`
 (512 a 4092, múltiplo de 4), `--buffers` (1 a 32) y `--seconds`.
 
+El modo `s` es el c con una suma de comprobación más barata que el CRC-32 en cada trama (la de `VFMZ`; la trama se llama
+`VFS` en vez de `VFL`). Necesita el firmware del P4 que la conoce.
+
 El modo `n` (`--modes n`) es el c sin transporte: el C5 demodula y tira las tramas. Dice cuántas líneas da el receptor
 por sí solo, para saber si las que faltan en el c son culpa del SDIO. Las columnas `bs`, `lp` y `heap` dicen con qué
 memoria trabajó el vídeo: `bs` 0 es que no cupo el BitScrambler y demoduló la CPU, y `lp` distinto de 0, que algún buffer

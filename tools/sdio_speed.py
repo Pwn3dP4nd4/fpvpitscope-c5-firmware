@@ -6,7 +6,7 @@ and prints a table.
 
 Modes: a = test blocks only; b = a with the PARLIO receiver of the C5 at 40 MS/s; c = VFM video lines, 256 px,
 uncompressed, VFMSRC 2 (needs a video transmitter on --freq); n = c with the frames discarded in the C5: what its
-receiver manages without any transport.
+receiver manages without any transport; s = c with the word sum of VFMZ in each frame instead of the CRC-32.
 
   python tools/sdio_speed.py --c5 COM5 --p4 COM6 --freq 5800 --out sdio.md
 """
@@ -15,6 +15,7 @@ import re
 import sys
 import time
 
+VIDEO_MODES = {'c': 1, 'n': 2, 's': 3}    # argument of SDIOVFM
 FRAME_LINES = 24                          # most lines in a VFL frame
 NEED_MBPS = 6.0                           # modes a and b
 RATE_MSPS, RATE_TOLERANCE = 40.0, 0.02    # PARLIO: below it samples are lost without a reported gap (seen: 39.87)
@@ -41,7 +42,7 @@ def result(mode, clock, block, bufs, p4_stat, c5_end, pstat, dstat, sdio=''):
     row = dict(mode=mode, clock=clock, block=block, bufs=bufs, khz=int(p4['khz']), phase=int(p4['phase']),
                MBps=int(p4['bytes']) / us if us else 0.0, received=int(p4['frames']), end=c5_end.split()[-1])
     row.update({k: int(p4[k]) for k in ('lost', 'crc', 'resync', 'ioerr', 'bufwait')})
-    if mode in 'cn':
+    if mode in VIDEO_MODES:
         words = c5_end.split()            # END VFM seq blocks lost overruns lines out drop_rate why
         d = fields(dstat)
         row.update(sent=int(words[2]), dropped_frames=int(words[5]), lines=int(p4['lines']), lines_c5=int(words[7]),
@@ -81,7 +82,7 @@ def problems(r):
         if not r['bs']:
             out.append('no BitScrambler (memory)')
         # a run that stops drops the frame it was filling
-        if r['mode'] == 'c' and (r['lines_c5'] - r['lines'] >= FRAME_LINES or r['lines'] > r['lines_c5']):
+        if r['mode'] != 'n' and (r['lines_c5'] - r['lines'] >= FRAME_LINES or r['lines'] > r['lines_c5']):
             out.append(f"{r['lines_c5'] - r['lines']} lines missing")
     return out
 
@@ -149,8 +150,8 @@ class Bench:
 
     def measure(self, mode, clock, block, bufs):
         self.p4.ask('ZERO', 'OK ZERO')
-        if mode in 'cn':
-            self.c5.ask('SDIOVFM 1' if mode == 'c' else 'SDIOVFM 2')
+        if mode in VIDEO_MODES:
+            self.c5.ask(f'SDIOVFM {VIDEO_MODES[mode]}')
             self.c5.ask('VFM 2 2 256 0 0 0 0', 'OK VFM', timeout=self.c5.timeout + 3)    # all lines, no rate limit, no colour
             time.sleep(self.seconds)
             end = self.c5.ask('STOP', 'END VFM', timeout=self.c5.timeout + 5)
@@ -160,8 +161,8 @@ class Bench:
         time.sleep(0.2)                    # the P4 checks what it still has
         stat = self.p4.ask('STAT?', 'STAT')
         pstat = self.c5.ask('PSTAT?', 'PSTAT') if mode != 'a' else ''
-        dstat = self.c5.ask('DSTAT?', 'DSTAT') if mode in 'cn' else ''
-        sdio = self.c5.ask('SDIO?', 'SDIO') if mode in 'cn' else ''
+        dstat = self.c5.ask('DSTAT?', 'DSTAT') if mode in VIDEO_MODES else ''
+        sdio = self.c5.ask('SDIO?', 'SDIO') if mode in VIDEO_MODES else ''
         return result(mode, clock, block, bufs, stat, end, pstat, dstat, sdio)
 
 
@@ -222,7 +223,7 @@ def main():
     if a.out:
         with open(a.out, 'w', encoding='utf-8') as f:
             f.write(text + '\n')
-    return 0 if any(not problems(r) for r in rows if r['mode'] == 'c') else 1
+    return 0 if any(not problems(r) for r in rows if r['mode'] in 'cs') else 1
 
 
 if __name__ == '__main__':

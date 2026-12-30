@@ -142,7 +142,7 @@ burst_frames_t burst_serial_frames(void) { return frames_to; }
 /* Non-blocking: returns the number of bytes the hardware FIFO accepted. */
 int IRAM_ATTR burst_serial_try_send(const void *data, size_t size) {
 #if CONFIG_ESP_SDR_SDIO_TEST
-    if (frames_to == BURST_FRAMES_SDIO) return sdio_link_write(data, size);
+    if (frames_to == BURST_FRAMES_SDIO || frames_to == BURST_FRAMES_SDIO_SUM) return sdio_link_write(data, size);
     if (frames_to == BURST_FRAMES_DISCARD) return (int)size;
 #endif
     const uint8_t *p = data;

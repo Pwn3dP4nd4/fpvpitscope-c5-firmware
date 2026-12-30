@@ -5,7 +5,8 @@
  *   SDIOCFG <bytes> <n>      n send buffers (= test blocks) of <bytes>, 512..4092, multiple of 4
  *   SDIORUN <s> [<parlio>]   test blocks as fast as the link takes them; parlio 1: with the PARLIO receiver at
  *                            40 MS/s, every word of it read once as PRUN does (PSTAT? afterwards)
- *   SDIOVFM <0|1|2>          the frames of VFM (and STREAM...) go to UART0, SDIO or nowhere; replies stay on UART0
+ *   SDIOVFM <0|1|2|3>        the frames of VFM (and STREAM...) go to UART0, SDIO, nowhere, or SDIO with a word sum
+ *                            instead of the CRC-32 in those of VFM; replies stay on UART0
  *   SDIO?                    link state, free heap and memory of the last VFM run
  * The P4 side is p4/, the sweep is tools/sdio_speed.py, the procedure docs/sdio-speed-test.md. */
 #pragma once
@@ -94,7 +95,7 @@ static bool sdio_test_command(const char *line) {
         if (!sdio_link_slots() || sdio_link_pending()) { reply("ERR sdio_busy\n"); return true; }
         sdt_run(a, b != 0); return true;
     }
-    if (sscanf(line, "SDIOVFM %u %c", &a, &c) == 1 && a <= BURST_FRAMES_DISCARD) {
+    if (sscanf(line, "SDIOVFM %u %c", &a, &c) == 1 && a <= BURST_FRAMES_SDIO_SUM) {
         if (!sdio_link_slots()) { reply("ERR sdio_busy\n"); return true; }
         burst_serial_set_frames((burst_frames_t)a); reply("OK\n"); return true;
     }

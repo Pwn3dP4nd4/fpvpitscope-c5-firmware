@@ -21,7 +21,7 @@ RUN_END = 'END SDIORUN blocks 10000 bytes 20480000 us 2000100 pending 0 xor 0000
 def row(mode, **change):
     p4 = P4 if mode in 'ab' else P4.replace('lines 0', 'lines 77900').replace('frames 10000', 'frames 6100')
     r = sp.result(mode, 40000, 2048, 16, p4, RUN_END if mode in 'ab' else VFM_END, PSTAT if mode != 'a' else '',
-                  DSTAT if mode in 'cn' else '', SDIO_VFM if mode in 'cn' else '')
+                  DSTAT if mode in 'csn' else '', SDIO_VFM if mode in 'csn' else '')
     r.update(change)
     return r
 
@@ -148,6 +148,12 @@ class Sweep(unittest.TestCase):
     def test_n_discards_the_frames_in_the_c5(self):
         self.sweep(modes='n')
         self.assertIn('SDIOVFM 2', self.c5.sent)
+
+    def test_s_is_c_with_the_word_sum(self):
+        self.sweep(modes='s')
+        self.assertIn('SDIOVFM 3', self.c5.sent)
+        self.assertEqual(sp.problems(row('s')), [])
+        self.assertTrue(sp.problems(row('s', lines=77000)))
 
     def test_waits_for_a_p4_that_restarts_when_its_port_opens(self):
         asked = []

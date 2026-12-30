@@ -822,8 +822,10 @@ static void vfm_mem_note(bool bs, const void *const *p, unsigned n) {
     vfm_mem.heap = heap_caps_get_free_size(MALLOC_CAP_DMA); vfm_mem.largest = heap_caps_get_largest_free_block(MALLOC_CAP_DMA);
 }
 /* one frame (at most 24 x 264 bytes + header): the SDIO buffers do the rest */
+#define VFM_WORD_SUM (burst_serial_frames() == BURST_FRAMES_SDIO_SUM)   /* ~4 cycles/byte less than the CRC-32 */
 #define VFM_RING (burst_serial_frames() == BURST_FRAMES_PORT ? 16384u : 8192u)
 #else
+#define VFM_WORD_SUM 0
 #define VFM_RING 16384u
 #endif
 static bool vfm_run_p8(vf_t *s) {
@@ -932,8 +934,9 @@ static bool vfm_run_p8(vf_t *s) {
         if (++fb >= PFR || fnl + 6 > maxl) {
             if (fnl || ++idle >= 12) {        /* idle frames (nlines 0) keep the host informed while unlocked */
                 unsigned bytes = fbytes;
-                const uint32_t crc = s->z ? vfz_sum(out, bytes) : crcf(0, out, bytes);   /* VFZ: word sum, VFL: CRC-32 */
+                const uint32_t crc = s->z || VFM_WORD_SUM ? vfz_sum(out, bytes) : crcf(0, out, bytes);   /* VFZ: word sum, VFL: CRC-32 */
                 const int hl = vfm_hdr(h, s->z, seq, ft_us, fnl, s->px, pend_gap, crc, vf_khz(s, s->tip16), vf_khz(s, s->blank16), vf_state(s), bytes);
+                if (VFM_WORD_SUM) h[2] = 'S';
                 if (!ring_frame(h, hl, out, bytes)) overruns++;
                 vfm_usb_adapt(s);
                 seq++; pend_gap = 0; idle = 0;
