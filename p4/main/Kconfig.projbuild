@@ -1,5 +1,16 @@
 menu "C5 link"
 
+    choice P4_APP
+        prompt "Firmware"
+        default P4_APP_SDIO_TEST
+
+        config P4_APP_SDIO_TEST
+            bool "SDIO speed test"
+        config P4_APP_BRIDGE
+            bool "USB bridge to the C5"
+            select TINYUSB_CDC_ENABLED
+    endchoice
+
     config C5_RESET_GPIO
         int "GPIO that resets the ESP32-C5 (CHIP_PU)"
         default 13

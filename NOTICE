@@ -15,8 +15,9 @@ the GNU General Public License version 3 (see below and LICENSE).
   changed for the ESP32-C5. They are modelled on the SDIO slave driver of
   ESP-IDF (Espressif Systems, Apache-2.0).
 
-* p4/ (ESP32-P4 firmware) downloads the component esp_serial_slave_link
-  (Espressif Systems, Apache-2.0) when it is built.
+* p4/ (ESP32-P4 firmware) downloads these components when it is built:
+  esp_serial_slave_link and esp_tinyusb (Espressif Systems, Apache-2.0), and
+  with the latter TinyUSB (Ha Thach and contributors, MIT).
 
 ESPsoup firmware
 ================
