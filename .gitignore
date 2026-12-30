@@ -9,6 +9,7 @@
 /artifacts/
 /sdio*.md
 /sdio*.log
+/medidas/
 
 # Generated local configurations; retain source defaults
 /sdkconfig

@@ -136,6 +136,15 @@ cd "$fw\p4\build-rev3"; & $py -m esptool --chip esp32p4 -p $p4 -b 460800 --befor
 
 ## 6. Medir
 
+Todo seguido, sin escribir comandos: busca los dos puertos, alterna medidas con y sin envío, hace una larga y lo guarda en
+`medidas\<fecha>`. Con `-Flash` graba antes los dos chips (P4 `build-rev3`), y con `-DryRun` solo enseña lo que haría:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File G:\DRONE\pitscope-c5-firmware\tools\sdio_test.ps1 -Freq 5843
+```
+
+A mano:
+
 Primero algo corto, sin vídeo:
 
 ```powershell
