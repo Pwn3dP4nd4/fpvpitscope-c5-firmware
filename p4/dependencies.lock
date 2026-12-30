@@ -1,0 +1,20 @@
+dependencies:
+  espressif/esp_serial_slave_link:
+    component_hash: ac1776806de0a6e371c84e87898bb983e19ce62aa7f1e2e5c4a3b0234a575d2c
+    dependencies:
+    - name: idf
+      require: private
+      version: '>=5.0'
+    source:
+      registry_url: https://components.espressif.com/
+      type: service
+    version: 1.1.2
+  idf:
+    source:
+      type: idf
+    version: 6.2.0
+direct_dependencies:
+- espressif/esp_serial_slave_link
+manifest_hash: 81cf1f2ba7f885cf45d712d05df5a3e283761025e134f8fd3e66a4bc90360108
+target: esp32p4
+version: 3.0.0

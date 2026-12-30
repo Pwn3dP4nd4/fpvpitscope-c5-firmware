@@ -1,0 +1,3 @@
+# Module WT01P4C5-S1-N16R32: ESP32-P4 before v3.0. An image is for one family or the other, never both.
+CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y
+CONFIG_ESP32P4_REV_MIN_100=y

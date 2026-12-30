@@ -1,0 +1,11 @@
+menu "C5 link"
+
+    config C5_RESET_GPIO
+        int "GPIO that resets the ESP32-C5 (CHIP_PU)"
+        default 13
+        help
+            13 in the datasheet of the WT01P4C5-S1. The board support package
+            of Wireless-Tag uses 54; the command RESETPIN tries it without a
+            new build.
+
+endmenu

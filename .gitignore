@@ -2,13 +2,17 @@
 /build/
 /build-*/
 /build_*/
+/p4/build*/
 /cmake-build-*/
 /managed_components/
+/p4/managed_components/
 /artifacts/
 
 # Generated local configurations; retain source defaults
 /sdkconfig
 /sdkconfig.*
+/p4/sdkconfig
+/p4/sdkconfig.old
 !/sdkconfig.defaults
 !/sdkconfig.defaults.*
 /sdkconfig.defaults*.old
