@@ -5,6 +5,7 @@
 the speed of the USB alone, and then the 256 px video of the C5, checking the CRC-32 of every block and frame.
 
   python tools/bridge_test.py --port COM14 --freq 5843
+  python tools/bridge_test.py --port COM14 --diagnose      what holds a slow USB back
 """
 import argparse
 import re
@@ -18,6 +19,7 @@ from sdio_speed import FRAME_LINES, TestError, fields
 HS_NEED_MBPS = 6.0            # USB alone; the video needs 4.2
 FS_KBPS = 700                 # what is asked of the C5 on a full speed port, which cannot take every line
 DROPPED_MAX = 0.001           # lines the C5 may drop at high speed: 0.02 % measured without USB
+READ_LARGE = 65536            # --diagnose: one read of the port, instead of what has arrived
 SDT_MAGIC, SDT = 0x31544453, struct.Struct('<5I')     # sdio_test_proto.h
 VFL = re.compile(rb'VFL (\d+) \d+ (\d+) (\d+) \d+ ([0-9a-f]{8}) [^\n]*\n')
 
@@ -76,13 +78,14 @@ def check_video(data):
 class Host:
     def __init__(self, port):
         self.port = port
+        self.read_size = None             # None: what has arrived
 
     def collect(self, end, timeout, stop_after=None):
         """Everything up to a line that starts with `end` or ERR; sends STOP after a while if asked to."""
         data, t0, tail = [], time.monotonic(), b'\n'
         ends = re.compile(re.escape(end) + rb'[^\n]*\n|\nERR[^\n]*\n')
         while time.monotonic() - t0 < timeout:
-            piece = self.port.read(max(1, min(self.port.in_waiting, 1 << 20)))
+            piece = self.port.read(self.read_size or max(1, min(self.port.in_waiting, 1 << 20)))
             if piece:
                 data.append(piece)
                 tail = (tail + piece)[-1024:]
@@ -103,16 +106,37 @@ class Host:
         raise TestError(f'{command} -> {data.strip()[:80] or "no answer"}')
 
 
-def run(port, freq, seconds, log=print):
+def start(port, log):
     h = Host(port)
     port.write(b'\nSTOP\n')               # a run that another program left going
     time.sleep(0.3)
     p4 = h.ask('P4?', 'P4 ')
     log(p4)
-    usb = p4.split()[p4.split().index('usb') + 1]
-    port.reset_input_buffer()
-    port.write(f'P4USB {max(1, round(seconds))}\n'.encode())
-    blocks = check_blocks(h.collect(b'END P4USB', seconds + 5))
+    return h, p4.split()[p4.split().index('usb') + 1]
+
+
+def usb_alone(h, seconds, how=''):
+    h.port.reset_input_buffer()
+    h.port.write(f'P4USB {max(1, round(seconds))}{how}\n'.encode())
+    return check_blocks(h.collect(b'END P4USB', seconds + 5))
+
+
+def diagnose(port, seconds, log=print):
+    """The USB alone, sent by the driver of ESP-IDF or straight into the FIFO, and read in small or large pieces."""
+    h, _ = start(port, log)
+    rates = {}
+    for send, how in (('driver', ''), ('direct', ' direct')):
+        for read, size in (('small', None), ('large', READ_LARGE)):
+            h.read_size = size
+            b = usb_alone(h, seconds, how)
+            rates[send, read] = b['MBps']
+            log(f"send {send}, read {read}: {b['MBps']:.3f} MB/s, {b['blocks']} of {b['sent']} blocks, {b['bad']} bad")
+    return rates
+
+
+def run(port, freq, seconds, log=print):
+    h, usb = start(port, log)
+    blocks = usb_alone(h, seconds)
     log(f"USB {usb}: {blocks['MBps']:.2f} MB/s, {blocks['blocks']} of {blocks['sent']} blocks, {blocks['bad']} bad")
     log(h.ask('INFO', 'C5SDR'))
     caps, transport = h.ask('CAPS', 'CAPS'), h.ask('TRANSPORT?', 'TRANSPORT')
@@ -142,11 +166,11 @@ def problems(r):
         out.append('the C5 does not announce VFM256 over SDIO: is its firmware the one of esp32c5-wtdkp4c5-s1?')
     if not v['lines_c5']:
         out.append('no video')
-    if v['bad'] or v['stray'] or v['missing'] or not 0 <= v['lines_c5'] - v['lines'] < FRAME_LINES:
-        out.append(f"video: {v['bad']} bad and {v['missing']} missing frames, {v['stray']} stray bytes, "
-                   f"{v['lines_c5'] - v['lines']} lines missing")
+    lost, lines = v['missing'] - v['overruns'], v['lines_c5'] - v['lines']     # the C5 counts what it dropped as sent
+    if v['bad'] or v['stray'] or lost or lines < 0 or (lines >= FRAME_LINES and not v['overruns']):
+        out.append(f"video: {v['bad']} bad and {lost} missing frames, {v['stray']} stray bytes, {lines} lines missing")
     if v['overruns']:
-        out.append(f"the C5 dropped {v['overruns']} whole frames")
+        out.append(f"the C5 dropped {v['overruns']} whole frames: its way out is slower than asked")
     if r['usb'] == 'hs' and v['dropped_cpu'] + v['dropped_rate'] > DROPPED_MAX * v['lines_c5']:
         out.append(f"the C5 dropped {v['dropped_cpu'] + v['dropped_rate']} lines")
     out += [f'P4: {k} {r["p4"][k]}' for k in ('ioerr', 'bad') if int(r['p4'][k])]
@@ -158,6 +182,7 @@ def main():
     p.add_argument('--port', required=True, help='USB serial port of the P4')
     p.add_argument('--freq', type=int, default=5843, help='MHz of the video transmitter')
     p.add_argument('--seconds', type=int, default=10, help='of each of the two measurements')
+    p.add_argument('--diagnose', action='store_true', help='only the USB, sent and read in two ways each')
     p.add_argument('--out', help='also write the results to this file')
     a = p.parse_args()
     import serial                          # pyserial, part of the ESP-IDF environment
@@ -173,7 +198,7 @@ def main():
         if hasattr(port, 'set_buffer_size'):
             port.set_buffer_size(rx_size=1 << 20)
         try:
-            found = problems(run(port, a.freq, a.seconds, log))
+            found = diagnose(port, a.seconds, log) and [] if a.diagnose else problems(run(port, a.freq, a.seconds, log))
         except TestError as e:
             found = [str(e)]
     log('RESULT ' + ('; '.join(found) or 'OK'))

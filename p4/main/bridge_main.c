@@ -4,7 +4,8 @@
  * USB bridge of the Wireless-Tag WTDKP4C5-S1: the host talks to the ESP32-C5 as if its USB were that of the C5
  * (usb_port.c, c5_link.c).  bridge.c says what is not passed unchanged.  Commands of the bridge itself:
  *   P4?               version, USB port in use, state of the link and counters
- *   P4USB <seconds>   test blocks (sdio_test_proto.h) as fast as the USB takes them; any byte stops it
+ *   P4USB <seconds> [direct]   test blocks (sdio_test_proto.h) as fast as the USB takes them; any byte stops it.
+ *                     direct: past the driver of the USB Serial/JTAG, to compare
  *   P4RESET           resets the C5 and opens the link again
  * UART0 (115200) only shows a log. */
 #include <inttypes.h>
@@ -23,7 +24,7 @@
 #include "sdio_test_proto.h"
 #include "usb_port.h"
 
-#define BRIDGE_VERSION "0.1.0"
+#define BRIDGE_VERSION "0.1.1"
 #define LINK_KHZ 40000u          /* measured without errors; the video needs 4.2 MB/s and this gives 11.9 */
 #define RD_SIZE 32768u
 #define RD_BUFS 4u
@@ -93,7 +94,7 @@ static void out_usb(void *ctx, const uint8_t *p, size_t n) {
 static void keep_command(void *ctx, const char *line) { (void)ctx; snprintf(command, sizeof(command), "%s", line); }
 static void say(const char *s) { (void)usb_port_write((const uint8_t *)s, strlen(s)); usb_port_flush(); }
 
-static void usb_test(unsigned seconds) {
+static void usb_test(unsigned seconds, bool direct) {
     enum { BLOCKS = 4, SIZE = 4096 };                              /* header included */
     static uint8_t block[BLOCKS][SIZE] __attribute__((aligned(64)));
     uint32_t crc[BLOCKS], seq = 0, r = 0x2545f491u;
@@ -102,6 +103,7 @@ static void usb_test(unsigned seconds) {
         crc[j] = esp_rom_crc32_le(0, block[j] + SDT_HDR, SIZE - SDT_HDR);
     }
     say("OK P4USB\n");
+    usb_port_direct(direct);
     const int64_t t0 = esp_timer_get_time(), end = t0 + (int64_t)seconds * 1000000;
     const char *why = "limit"; uint8_t b[64];
     for (; esp_timer_get_time() < end; seq++) {
@@ -111,18 +113,20 @@ static void usb_test(unsigned seconds) {
         if (usb_port_write(block[j], SIZE) != USB_PORT_SENT) { why = "stalled"; break; }
         if (usb_port_read(b, sizeof(b))) { why = "stop"; break; }
     }
+    usb_port_direct(false);
     char s[96];
     snprintf(s, sizeof(s), "END P4USB blocks %" PRIu32 " size %u us %" PRId64 " %s\n", seq, (unsigned)SIZE, esp_timer_get_time() - t0, why);
     say(s);
 }
 
 static void run_command(void) {
-    unsigned n; char x, s[256];
+    unsigned n; char x, how[8], s[256];
     if (!strcmp(command, "P4?")) {
         snprintf(s, sizeof(s), "P4 " BRIDGE_VERSION " usb %s link_khz %d opened %u ioerr %u frames %" PRIu32 " bad %" PRIu32 " dropped %" PRIu64 "\n",
                  usb_port_name(), c5_link_khz(), opened, io_err, from_c5.frames, from_c5.bad, usb_port_dropped());
         say(s);
-    } else if (sscanf(command, "P4USB %u %c", &n, &x) == 1 && n && n <= 60) usb_test(n);
+    } else if (sscanf(command, "P4USB %u %c", &n, &x) == 1 && n && n <= 60) usb_test(n, false);
+    else if (sscanf(command, "P4USB %u %7s %c", &n, how, &x) == 2 && n && n <= 60 && !strcmp(how, "direct")) usb_test(n, true);
     else if (!strcmp(command, "P4RESET")) { reopen = true; say("OK\n"); }
     else say("ERR p4_command\n");
     command[0] = 0;

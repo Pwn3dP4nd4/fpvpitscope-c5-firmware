@@ -106,6 +106,21 @@ class Run(unittest.TestCase):
         self.assertEqual(bt.problems(r), [])
         self.assertIn('VFM 2 2 256 0 0 0 700', port.asked)
 
+    def test_frames_dropped_by_the_c5_are_not_blamed_on_the_bridge(self):
+        port = FakeBridge(b'jtag')
+        answer = port.answer
+        end = b'END VFM 53 100 0 3 1272 1272 0 stop\n'
+        port.answer = lambda line: end if line == 'STOP' and port.asked.count('STOP') > 1 else answer(line)
+        self.assertEqual(bt.problems(self.run_it(port)), ['the C5 dropped 3 whole frames: its way out is slower than asked'])
+
+    def test_diagnose_compares_both_ways_to_send_and_to_read(self):
+        port = FakeBridge(b'jtag')
+        told = []
+        rates = bt.diagnose(port, 1, told.append)
+        self.assertEqual([c for c in port.asked if c.startswith('P4USB')], ['P4USB 1', 'P4USB 1', 'P4USB 1 direct', 'P4USB 1 direct'])
+        self.assertEqual(set(rates), {('driver', 'small'), ('driver', 'large'), ('direct', 'small'), ('direct', 'large')})
+        self.assertEqual(sum('MB/s' in t for t in told), 4)
+
     def test_a_c5_without_sdio_video_is_told(self):
         port = FakeBridge()
         answer = port.answer

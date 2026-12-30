@@ -6,6 +6,7 @@
  *   full speed   USB Serial/JTAG; on USB-C J1 of the version 1V3 as it comes, about 1 MB/s at most
  * Output goes to the port that spoke last.  One task uses it. */
 #pragma once
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -17,4 +18,6 @@ typedef enum { USB_PORT_SENT, USB_PORT_STUCK, USB_PORT_DROPPED } usb_port_result
 usb_port_result_t usb_port_write(const uint8_t *p, size_t n);
 void usb_port_flush(void);
 const char *usb_port_name(void);                     /* "hs", "fs" (OTG on a full speed host), "jtag", "none" */
+/* USB Serial/JTAG only, to compare: straight into its FIFO, waiting on the CPU, instead of the driver of ESP-IDF */
+void usb_port_direct(bool on);
 uint64_t usb_port_dropped(void);                     /* bytes */

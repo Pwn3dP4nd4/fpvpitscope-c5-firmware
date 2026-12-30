@@ -1,12 +1,12 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * Copyright (C) 2026 pitscope-c5 contributors */
 #include "usb_port.h"
-#include <stdbool.h>
 #include "driver/usb_serial_jtag.h"
 #include "esp_check.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "hal/usb_serial_jtag_ll.h"
 #include "tinyusb.h"
 #include "tinyusb_cdc_acm.h"
 #include "tinyusb_default_config.h"
@@ -15,6 +15,7 @@
 
 static enum { PORT_NONE, PORT_OTG, PORT_JTAG } active;
 static bool stuck;                       /* the host does not read: drop until it speaks */
+static bool direct;
 static uint64_t dropped;
 static TaskHandle_t volatile writer;     /* waits for room in the CDC FIFO */
 
@@ -45,7 +46,20 @@ size_t usb_port_read(uint8_t *buf, size_t size) {
     return n;
 }
 
+void usb_port_direct(bool on) {
+    direct = on;
+    if (on) (void)usb_serial_jtag_wait_tx_done(pdMS_TO_TICKS(100));     /* idle, the driver leaves the FIFO alone */
+}
+
+static size_t write_fifo(const uint8_t *p, size_t n) {
+    if (!usb_serial_jtag_ll_txfifo_writable()) return 0;
+    const int k = usb_serial_jtag_ll_write_txfifo(p, n > 64 ? 64 : n);
+    usb_serial_jtag_ll_txfifo_flush();
+    return (size_t)k;
+}
+
 static size_t write_some(const uint8_t *p, size_t n) {
+    if (active == PORT_JTAG && direct) return write_fifo(p, n);
     if (active == PORT_JTAG) {
         /* all or nothing (a ring buffer): pieces that fit */
         const int k = usb_serial_jtag_write_bytes(p, n > 4096 ? 4096 : n, pdMS_TO_TICKS(10));

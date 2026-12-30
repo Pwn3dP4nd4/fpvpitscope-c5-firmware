@@ -3,8 +3,9 @@
 El C5 demodula y manda las líneas al P4 por SDIO; el P4 las saca por USB. Para el PC es como hablar con el C5: las mismas
 órdenes y las mismas tramas (`VFL` con su CRC-32), y lo que no es del puente pasa sin tocarlo.
 
-**Sin probar todavía en la placa**: compilado y con pruebas en el PC. Las medidas del SDIO sí son de la placa
-([sdio-speed-test.md](sdio-speed-test.md)).
+**Probado en una 1V3 el 2026-12-30, por el USB Serial/JTAG** y con un VTX en R6: llega todo sin un solo dato dañado, pero el
+USB da 0,27 MB/s y se esperaba cerca de 1. Con `VFM ... 700` el C5 tiró por eso 4776 de 12225 tramas. La causa no se sabe
+todavía (`-Diagnose`, abajo). El High Speed está sin probar. Las medidas del SDIO: [sdio-speed-test.md](sdio-speed-test.md).
 
 ## Por qué USB sale
 
@@ -31,6 +32,9 @@ Para repetir la medida sin grabar:
 ```powershell
 powershell -ExecutionPolicy Bypass -File G:\DRONE\pitscope-c5-firmware\tools\bridge_test.ps1 -Freq 5843
 ```
+
+Para ver qué frena el USB, sin vídeo ni VTX, `-Diagnose`: manda con el controlador de ESP-IDF o directo al FIFO, y lee en el
+PC a trozos pequeños o grandes.
 
 `-DryRun` solo enseña lo que haría. No graba si faltan las copias de fábrica. Los resultados quedan en `medidas\<fecha>-puente`.
 La última línea es `RESULT OK` o lo que no pasa:
@@ -81,7 +85,7 @@ Si la carpeta es de antes de un cambio en `sdkconfig.defaults*`, borrar su `sdkc
 | Orden del puente | Qué hace |
 |---|---|
 | `P4?` | Versión, puerto USB en uso, reloj del SDIO y contadores (`bad`: tramas dañadas; `dropped`: bytes sin leer) |
-| `P4USB <segundos>` | Bloques de prueba lo más deprisa que admita el USB; cualquier byte lo para |
+| `P4USB <segundos> [direct]` | Bloques de prueba lo más deprisa que admita el USB; cualquier byte lo para. `direct`: sin el controlador de ESP-IDF, para comparar |
 | `P4RESET` | Reinicia el C5 y abre el SDIO de nuevo |
 
 ## Particiones
