@@ -16,28 +16,10 @@ param(
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot
 
-function Find-Port($name, $usbId) {
-    $found = @(Get-CimInstance Win32_PnPEntity | Where-Object { $_.DeviceID -match $usbId -and $_.Name -match '\((COM\d+)\)' } |
-        ForEach-Object { [regex]::Match($_.Name, 'COM\d+').Value })
-    if ($found.Count -ne 1) { throw "$name`: se esperaba un puerto y hay $($found.Count) ($($found -join ', ')). Conectalo, o indicalo con -$name COMx." }
-    $found[0]
-}
+. "$PSScriptRoot\board_ports.ps1"
 
-function Invoke-Python($dir, $arguments) {
-    Write-Host "> python $($arguments -join ' ')" -ForegroundColor DarkGray
-    if ($DryRun) { return 0 }
-    Push-Location $dir
-    try { & $Python -u @arguments | Out-Host; return $LASTEXITCODE } finally { Pop-Location }
-}
-
-function Write-Firmware($chip, $port, $dir, $factory, $extra) {
-    if (-not (Test-Path (Join-Path $Backup $factory))) { throw "No esta la copia de fabrica $factory en $Backup; no grabo." }
-    $code = Invoke-Python $dir (@('-m', 'esptool', '--chip', $chip, '-p', $port) + $extra + @('write-flash', '@flash_args'))
-    if ($code) { throw "No se ha podido grabar el $chip." }
-}
-
-if (-not $C5) { $C5 = Find-Port 'C5' 'VID_1A86&PID_55D3' }     # adaptador CH343
-if (-not $P4) { $P4 = Find-Port 'P4' 'VID_303A&PID_1001' }     # USB Serial/JTAG
+if (-not $C5) { $C5 = Find-Port 'C5' $UsbId.C5 }
+if (-not $P4) { $P4 = Find-Port 'P4' $UsbId.P4 }
 Write-Host "C5 en $C5, P4 en $P4, VTX en $Freq MHz"
 
 if ($Flash) {

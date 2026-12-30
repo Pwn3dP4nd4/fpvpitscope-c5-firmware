@@ -1,0 +1,95 @@
+# Puente USB del ESP32-P4 (WTDKP4C5-S1)
+
+El C5 demodula y manda las líneas al P4 por SDIO; el P4 las saca por USB. Para el PC es como hablar con el C5: las mismas
+órdenes y las mismas tramas (`VFL` con su CRC-32), y lo que no es del puente pasa sin tocarlo.
+
+**Sin probar todavía en la placa**: compilado y con pruebas en el PC. Las medidas del SDIO sí son de la placa
+([sdio-speed-test.md](sdio-speed-test.md)).
+
+## Por qué USB sale
+
+| USB del P4 | Dónde está | Qué cabe |
+|---|---|---|
+| USB Serial/JTAG (Full Speed, ~1 MB/s como mucho) | USB-C J1 de la versión 1V3, tal como viene | Órdenes, espectro y vídeo con límite (`VFM 2 2 256 0 0 0 700`) |
+| USB 2.0 OTG (High Speed) | USB-C J1 de la 1V1; en la 1V3 hay que recablear | Todas las líneas a 256 px sin comprimir: 4,2 MB/s |
+
+El firmware atiende los dos a la vez y contesta por el que habló el último.
+
+**Recablear la 1V3**: quitar R31 y R32 y llevar los pines 44 (D-) y 45 (D+) del módulo a J1. Sale del esquema, no está
+probado. Después J1 deja de servir para grabar el P4: queda la UART de J8. No hace falta para probar el puente a Full Speed.
+
+## Probar
+
+Con el USB-C J1 conectado, el adaptador en la UART del C5 (J7) y el VTX encendido. Graba los dos chips y mide:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File G:\DRONE\pitscope-c5-firmware\tools\bridge_test.ps1 -Flash -Freq 5843
+```
+
+Para repetir la medida sin grabar:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File G:\DRONE\pitscope-c5-firmware\tools\bridge_test.ps1 -Freq 5843
+```
+
+`-DryRun` solo enseña lo que haría. No graba si faltan las copias de fábrica. Los resultados quedan en `medidas\<fecha>-puente`.
+La última línea es `RESULT OK` o lo que no pasa:
+
+- **USB solo** (`P4USB`): ningún bloque perdido ni dañado; por High Speed, 6 MB/s o más.
+- **Vídeo**: todas las tramas que mandó el C5 llegan al PC con el CRC-32 bien; por High Speed, el C5 tira menos del 0,1 %
+  de las líneas.
+
+## Grabar a mano
+
+Los valores de `$fw`, `$py`, `$c5` y `$p4`, el modo de grabación, la **copia de fábrica** y cómo volver a ella están en
+[sdio-speed-test.md](sdio-speed-test.md) (apartados 2, 3 y 7). Cambian las carpetas:
+
+```powershell
+cd "$fw\p4\build-bridge-rev3"; & $py -m esptool --chip esp32p4 -p $p4 -b 460800 --before no-reset --after no-reset write-flash "@flash_args"
+```
+
+```powershell
+cd "$fw\build-esp32c5-wtdkp4c5-s1"; & $py -m esptool --chip esp32c5 -p $c5 -b 460800 --before no-reset --after no-reset write-flash "@flash_args"
+```
+
+## Compilar
+
+En una consola con ESP-IDF (apartado 4 de la otra guía). C5; la carpeta de salida no puede existir:
+
+```powershell
+cd G:\DRONE\pitscope-c5-firmware; python tools/build_firmware.py --profile esp32c5-wtdkp4c5-s1 --version dev --output artifacts
+```
+
+P4 del módulo N16R32X (para un N16R32, cambiar `rev3` por `rev1`):
+
+```powershell
+cd G:\DRONE\pitscope-c5-firmware\p4; idf.py -B build-bridge-rev3 '-DSDKCONFIG=build-bridge-rev3/sdkconfig' '-DSDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.defaults.rev3;sdkconfig.defaults.bridge' build
+```
+
+Si la carpeta es de antes de un cambio en `sdkconfig.defaults*`, borrar su `sdkconfig`: si no, manda el viejo.
+
+## Cómo funciona
+
+- **C5** (`esp32c5-wtdkp4c5-s1`): el SDIO es un puerto más, junto a la UART0. Por él, `TRANSPORT?` contesta `TRANSPORT SDIO 0`
+  y `CAPS` añade `VFM256`. Las tramas de vídeo salen como `VFS`: igual que `VFL`, pero con la suma de palabras de `VFMZ` en
+  lugar del CRC-32. Con el CRC-32 la CPU del C5 no llega y tira un 3 % de las líneas.
+- **P4** (`p4/main/bridge.c`): comprueba la suma, calcula el CRC-32 y manda `VFL`. Una trama dañada sale con el CRC mal a
+  propósito, para que el PC la descarte.
+- **Si el PC deja de leer** medio segundo, el puente manda `STOP` al C5 y tira lo que quede hasta que el PC vuelva a hablar.
+- **Si se pierde el C5**, el puente lo vuelve a buscar sin reiniciarlo: puede que alguien lo esté grabando.
+
+| Orden del puente | Qué hace |
+|---|---|
+| `P4?` | Versión, puerto USB en uso, reloj del SDIO y contadores (`bad`: tramas dañadas; `dropped`: bytes sin leer) |
+| `P4USB <segundos>` | Bloques de prueba lo más deprisa que admita el USB; cualquier byte lo para |
+| `P4RESET` | Reinicia el C5 y abre el SDIO de nuevo |
+
+## Particiones
+
+Los dos chips tienen dos ranuras de firmware y `otadata`, para una futura actualización por USB que **no está hecha**.
+Ahora arranca siempre la primera. La NVS está en `0x9000`.
+
+| Chip | Tabla | Ranuras |
+|---|---|---|
+| C5 (4 MB) | `partitions-wtdkp4c5-s1.csv` | 2 de 1,875 MB (el firmware ocupa 0,95 MB) |
+| P4 (16 MB) | `p4/partitions.csv` | 2 de 3 MB (el puente ocupa 0,3 MB) |
