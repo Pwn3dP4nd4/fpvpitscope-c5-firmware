@@ -19,7 +19,7 @@ def block(seq, payload=bytes(range(256)) * 4):
 def word_sum(payload):
     """vfz_sum of demod_dsp.h."""
     a = b = 0
-    for (w,) in struct.iter_unpack('<I', payload):
+    for (w,) in struct.iter_unpack('<I', payload + bytes(-len(payload) % 4)):
         a = (a + w) & 0xffffffff
         b = (b + a) & 0xffffffff
     return a ^ ((b << 16 | b >> 16) & 0xffffffff)
@@ -30,8 +30,8 @@ def vfl(seq, nlines=24, px=256, name='VFL', check=zlib.crc32):
     return f'{name} {seq} 123456789 {nlines} {px} 0 {check(payload):08x} -2100 350 3\n'.encode() + payload
 
 
-def vfs(seq, nlines=24):
-    return vfl(seq, nlines, name='VFS', check=word_sum)
+def vfs(seq, nlines=24, px=256):
+    return vfl(seq, nlines, px, name='VFS', check=word_sum)
 
 
 @unittest.skipUnless(shutil.which('cc'), 'Host C compiler unavailable')

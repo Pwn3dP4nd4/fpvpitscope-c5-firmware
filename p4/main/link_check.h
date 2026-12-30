@@ -8,6 +8,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "word_sum.h"
 
 typedef uint32_t (*lc_crc_t)(uint32_t crc, const uint8_t *p, uint32_t n);   /* esp_rom_crc32_le / zlib crc32 */
 
@@ -27,7 +28,7 @@ typedef struct {
     uint32_t expect;             /* next sequence number */
     uint8_t hdr[128]; unsigned hn;
     uint32_t left, crc, crc_want, nlines;   /* payload being received */
-    bool word_sum; unsigned wn; uint32_t w, sa, sb;   /* VFS: bytes of the word being received, running sums */
+    bool word_sum; word_sum_t sum;          /* VFS */
     bool skipping;
 } lc_t;
 
