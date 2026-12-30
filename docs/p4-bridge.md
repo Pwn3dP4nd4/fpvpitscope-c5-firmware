@@ -46,7 +46,9 @@ comprimido, 256 px 5683 (39 %) y 192 px 8846 (61 %), por falta de CPU en el C5; 
 ## Vídeo comprimido por el P4 (`P4JPEG`)
 
 El C5 manda las líneas de 256 px sin comprimir y el P4 las junta en campos y los comprime con su periférico JPEG, para que
-quepan por el Full Speed. **Sin probar todavía en la placa.** Órdenes: `VFMZ 0`, `P4JPEG 850` (kB/s; `0` vuelve a las líneas) y
+quepan por el Full Speed. **Probado en la 1V3 el 2026-12-30** (NTSC, VTX en R6, 10 s): 59,7 campos/s con todas sus líneas,
+0,81 MB/s, calidad 80, comprimir un campo tarda 1 ms como mucho; ningún daño, pérdida ni reenganche. La escena apenas se
+movía. Órdenes: `VFMZ 0`, `P4JPEG 850` (kB/s; `0` vuelve a las líneas) y
 `VFM 2 2 256 0 0 1 0`. En lugar de `VFL` sale, por cada campo:
 
 `VFJ <seq> <t_us> <filas> <px> <filas que faltan> <crc32> <calidad> <campo> <estado> <bytes>` y los `<bytes>` del JPEG gris
