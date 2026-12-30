@@ -59,8 +59,8 @@ class Picture(unittest.TestCase):
         found, rest = self.fields(b'OK VFM\n' + whole_field(0) + lines(12, 336, field=1, flags=VLOCK | FIELD2) + b'END VFM\n')
         self.assertEqual(rest, b'OK VFM\nEND VFM\n')
         (w, picture), = found
-        # VFJ seq t_us rows px missing crc quality field state bytes
-        self.assertEqual(w[:6] + w[7:], ['VFJ', '0', '5000', '288', '16', '0', '50', '0', '0', str(288 * 16)])
+        # VFJ seq t_us rows px missing crc quality field state tip blank bytes
+        self.assertEqual(w[:6] + w[7:], ['VFJ', '0', '5000', '288', '16', '0', '50', '0', '0', '-2100', '350', str(288 * 16)])
         self.assertEqual(picture, bytes([100]) * 288 * 16)
 
     def test_second_field_and_ntsc(self):

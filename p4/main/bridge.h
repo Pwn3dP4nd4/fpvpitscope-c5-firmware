@@ -22,7 +22,7 @@ typedef void (*br_command_t)(void *ctx, const char *line);
 #define BR_LINE_MAX 128u                  /* command line of the C5 */
 
 /* The lines of a good VFS frame */
-typedef struct { uint32_t seq; int64_t t_us; unsigned px, records; const uint8_t *payload; } br_lines_t;
+typedef struct { uint32_t seq; int64_t t_us; unsigned px, records; int tip, blank; const uint8_t *payload; } br_lines_t;
 
 typedef struct {
     br_crc_t crc_fn; br_out_t out; void *ctx;

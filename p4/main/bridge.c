@@ -34,7 +34,7 @@ static bool parse_header(br_c5_t *b, uint32_t *len) {
     if (m < 6 || end - at != 8 || records > LINES_MAX || px > PX_MAX) return false;
     if (line[2] == 'Z' && (m != 10 || bytes > BR_PAYLOAD_MAX)) return false;
     *len = line[2] == 'Z' ? bytes : records * (BR_REC + px);
-    b->frame = (br_lines_t){ .seq = seq, .t_us = t, .px = px, .records = records, .payload = b->payload };
+    b->frame = (br_lines_t){ .seq = seq, .t_us = t, .px = px, .records = records, .tip = tip, .blank = blank, .payload = b->payload };
     b->want = crc; b->sum_at = 4 + at;
     return true;
 }

@@ -54,8 +54,8 @@ static void send_field(picture_t *p) {
     if (!n) p->failed++;                                       /* it may not have fitted */
     p->quality = picture_quality(quality, n ? (uint32_t)n : 2 * target, target);
     if (n) {
-        const int k = snprintf(h, sizeof(h), "VFJ %" PRIu32 " %" PRId64 " %u %u %u %08" PRIx32 " %u %u %u %u\n", seq, p->t_us, rows, p->px,
-                               rows - p->got, p->crc_fn(0, data, (uint32_t)n), quality, p->field, p->second * 2u + p->ntsc * 4u, (unsigned)n);
+        const int k = snprintf(h, sizeof(h), "VFJ %" PRIu32 " %" PRId64 " %u %u %u %08" PRIx32 " %u %u %u %d %d %u\n", seq, p->t_us, rows, p->px,
+                               rows - p->got, p->crc_fn(0, data, (uint32_t)n), quality, p->field, p->second * 2u + p->ntsc * 4u, p->tip, p->blank, (unsigned)n);
         p->out(p->ctx, (const uint8_t *)h, (size_t)k);
         p->out(p->ctx, data, n);
     }
@@ -64,7 +64,7 @@ static void send_field(picture_t *p) {
 
 static void start_field(picture_t *p, const br_lines_t *l, uint8_t flags, uint8_t field) {
     memset(p->have, 0, sizeof(p->have));
-    p->px = l->px; p->t_us = l->t_us; p->field = field;
+    p->px = l->px; p->t_us = l->t_us; p->tip = l->tip; p->blank = l->blank; p->field = field;
     p->second = flags & F_FIELD2; p->ntsc = flags & F_NTSC;
 }
 

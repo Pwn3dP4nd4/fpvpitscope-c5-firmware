@@ -134,7 +134,7 @@ class Compressed(unittest.TestCase):
 
 
 def vfj(seq, missing=0, state=0, data=b'\xff\xd8 a picture \xff\xd9'):
-    return f'VFJ {seq} 5000 288 256 {missing} {zlib.crc32(data):08x} 61 {seq} {state} {len(data)}\n'.encode() + data
+    return f'VFJ {seq} 5000 288 256 {missing} {zlib.crc32(data):08x} 61 {seq} {state} -2100 350 {len(data)}\n'.encode() + data
 
 
 class Jpeg(unittest.TestCase):

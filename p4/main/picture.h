@@ -2,8 +2,9 @@
  * Copyright (C) 2026 pitscope-c5 contributors
  *
  * Puts the video lines of the C5 together in fields and sends each one compressed (P4JPEG, docs/p4-bridge.md):
- *   VFJ <seq> <t_us> <rows> <px> <missing> <crc32> <quality> <field> <state> <bytes>\n  + <bytes> of JPEG, grey
- * state: 2 second field of the frame, 4 NTSC.  Row 0 is line 23 / 336 (PAL, 288 rows) or 22 / 285 (NTSC, 240 rows).
+ *   VFJ <seq> <t_us> <rows> <px> <missing> <crc32> <quality> <field> <state> <tip_khz> <blank_khz> <bytes>\n
+ *   + <bytes> of JPEG, grey
+ * tip and blank: as in VFL, of the frame of the C5 that started the field.  state: 2 second field of the frame, 4 NTSC.  Row 0 is line 23 / 336 (PAL, 288 rows) or 22 / 285 (NTSC, 240 rows).
  * Levels as in VFL, black 64 and white 213, but white past 255 is 255 (the C5 wraps it).
  * Plain C, tested on the host (tests/test_p4_picture.py); the encoder is jpeg_enc.c. */
 #pragma once
@@ -22,7 +23,7 @@ typedef struct {
     unsigned quality;
     uint8_t *image;                       /* PICTURE_PX_MAX * PICTURE_ROWS_MAX */
     /* the field that is arriving; got 0: none */
-    unsigned px, got; uint8_t field; bool second, ntsc; int64_t t_us;
+    unsigned px, got; uint8_t field; bool second, ntsc; int64_t t_us; int tip, blank;
     bool have[PICTURE_ROWS_MAX];
 } picture_t;
 

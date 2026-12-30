@@ -27,7 +27,7 @@
 #include "sdio_test_proto.h"
 #include "usb_port.h"
 
-#define BRIDGE_VERSION "0.2.0"
+#define BRIDGE_VERSION "0.3.0"
 #define LINK_KHZ 40000u          /* measured without errors; the video needs 4.2 MB/s and this gives 11.9 */
 #define RD_SIZE 32768u
 #define RD_BUFS 4u
@@ -140,7 +140,7 @@ static void jpeg_mode(unsigned kBps) {
 static void run_command(void) {
     unsigned n; char x, how[8], s[320];
     if (!strcmp(command, "P4?")) {
-        snprintf(s, sizeof(s), "P4 " BRIDGE_VERSION " usb %s link_khz %d opened %u ioerr %u frames %" PRIu32 " bad %" PRIu32 " dropped %" PRIu64
+        snprintf(s, sizeof(s), "P4 " BRIDGE_VERSION " usb %s caps P4JPEG link_khz %d opened %u ioerr %u frames %" PRIu32 " bad %" PRIu32 " dropped %" PRIu64
                  " jpeg_failed %" PRIu32 " jpeg_quality %u jpeg_max_us %" PRIu32 "\n",
                  usb_port_name(), c5_link_khz(), opened, io_err, from_c5.frames, from_c5.bad, usb_port_dropped(),
                  picture.failed, picture.quality, jpeg_enc_max_us());

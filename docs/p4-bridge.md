@@ -51,11 +51,11 @@ quepan por el Full Speed. **Probado en la 1V3 el 2026-12-30** (NTSC, VTX en R6, 
 movía. Órdenes: `VFMZ 0`, `P4JPEG 850` (kB/s; `0` vuelve a las líneas) y
 `VFM 2 2 256 0 0 1 0`. En lugar de `VFL` sale, por cada campo:
 
-`VFJ <seq> <t_us> <filas> <px> <filas que faltan> <crc32> <calidad> <campo> <estado> <bytes>` y los `<bytes>` del JPEG gris
+`VFJ <seq> <t_us> <filas> <px> <filas que faltan> <crc32> <calidad> <campo> <estado> <tip_khz> <blank_khz> <bytes>` y los `<bytes>` del JPEG gris
 
 Estado: 2 segundo campo, 4 NTSC. La calidad se ajusta sola a los kB/s pedidos. Las filas que no llegaron repiten la de encima.
 Sin enganche vertical no sale nada. El ancho debe ser múltiplo de 8; si no, salen como `VFL`. El color (`VFC`) pasa sin tocar.
-`P4?` da `jpeg_failed`, `jpeg_quality` y `jpeg_max_us`, lo que más ha tardado un campo.
+`tip` y `blank` son los niveles de `VFL`, para saber cuánto se aparta el VTX. `P4?` lleva `caps P4JPEG` si el puente lo tiene, y da `jpeg_failed`, `jpeg_quality` y `jpeg_max_us`, lo que más ha tardado un campo.
 
 Para grabar los dos chips y probarlo (con ffmpeg instalado deja también un MP4 y un PNG):
 

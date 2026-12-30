@@ -91,7 +91,7 @@ def check_video(data):
                 overruns=int(words[5]), lines_c5=int(words[7]), dropped_rate=int(words[8]), why=words[-1], records=records)
 
 
-VFJ = re.compile(rb'VFJ (\d+) \d+ (\d+) \d+ (\d+) ([0-9a-f]{8}) (\d+) \d+ (\d+) (\d+)\n')            # p4/main/picture.h
+VFJ = re.compile(rb'VFJ (\d+) \d+ (\d+) \d+ (\d+) ([0-9a-f]{8}) (\d+) \d+ (\d+) -?\d+ -?\d+ (\d+)\n')            # p4/main/picture.h
 
 
 def check_fields(data):
