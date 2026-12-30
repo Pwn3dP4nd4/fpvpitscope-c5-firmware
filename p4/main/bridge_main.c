@@ -6,6 +6,7 @@
  *   P4?               version, USB port in use, state of the link and counters
  *   P4USB <seconds> [direct]   test blocks (sdio_test_proto.h) as fast as the USB takes them; any byte stops it.
  *                     direct: past the driver of the USB Serial/JTAG, to compare
+ *   P4JPEG <kB/s>     the lines of the C5 (VFMZ 0) leave as JPEG fields of that many bytes a second (picture.h); 0: as lines
  *   P4RESET           resets the C5 and opens the link again
  * UART0 (115200) only shows a log. */
 #include <inttypes.h>
@@ -21,10 +22,12 @@
 #include "freertos/task.h"
 #include "bridge.h"
 #include "c5_link.h"
+#include "jpeg_enc.h"
+#include "picture.h"
 #include "sdio_test_proto.h"
 #include "usb_port.h"
 
-#define BRIDGE_VERSION "0.1.1"
+#define BRIDGE_VERSION "0.2.0"
 #define LINK_KHZ 40000u          /* measured without errors; the video needs 4.2 MB/s and this gives 11.9 */
 #define RD_SIZE 32768u
 #define RD_BUFS 4u
@@ -40,6 +43,7 @@ static volatile bool reopen;                  /* P4RESET */
 static volatile unsigned io_err, opened;      /* one writer: the link task */
 static br_c5_t from_c5;
 static br_host_t from_host;
+static picture_t picture;
 static char command[BR_LINE_MAX];             /* waiting for the end of the frame that is passing */
 
 /* ---- link task, core 0 --------------------------------------------------- */
@@ -91,6 +95,7 @@ static void out_usb(void *ctx, const uint8_t *p, size_t n) {
     static const uint8_t stop[] = "\nSTOP\n";
     if (usb_port_write(p, n) == USB_PORT_STUCK) out_c5(ctx, stop, sizeof(stop) - 1);
 }
+static bool to_picture(void *ctx, const br_lines_t *l) { (void)ctx; return picture_lines(&picture, l); }
 static void keep_command(void *ctx, const char *line) { (void)ctx; snprintf(command, sizeof(command), "%s", line); }
 static void say(const char *s) { (void)usb_port_write((const uint8_t *)s, strlen(s)); usb_port_flush(); }
 
@@ -119,14 +124,30 @@ static void usb_test(unsigned seconds, bool direct) {
     say(s);
 }
 
+static void jpeg_mode(unsigned kBps) {
+    uint8_t *image;
+    from_c5.lines = NULL;
+    if (kBps) {
+        if (!jpeg_enc_init(&image)) { say("ERR p4_memory\n"); return; }
+        picture_init(&picture, image, jpeg_enc_run, esp_rom_crc32_le, out_usb, NULL);
+        picture_start(&picture, kBps * 1000);
+        (void)jpeg_enc_max_us();
+        from_c5.lines = to_picture;
+    }
+    say("OK\n");
+}
+
 static void run_command(void) {
-    unsigned n; char x, how[8], s[256];
+    unsigned n; char x, how[8], s[320];
     if (!strcmp(command, "P4?")) {
-        snprintf(s, sizeof(s), "P4 " BRIDGE_VERSION " usb %s link_khz %d opened %u ioerr %u frames %" PRIu32 " bad %" PRIu32 " dropped %" PRIu64 "\n",
-                 usb_port_name(), c5_link_khz(), opened, io_err, from_c5.frames, from_c5.bad, usb_port_dropped());
+        snprintf(s, sizeof(s), "P4 " BRIDGE_VERSION " usb %s link_khz %d opened %u ioerr %u frames %" PRIu32 " bad %" PRIu32 " dropped %" PRIu64
+                 " jpeg_failed %" PRIu32 " jpeg_quality %u jpeg_max_us %" PRIu32 "\n",
+                 usb_port_name(), c5_link_khz(), opened, io_err, from_c5.frames, from_c5.bad, usb_port_dropped(),
+                 picture.failed, picture.quality, jpeg_enc_max_us());
         say(s);
     } else if (sscanf(command, "P4USB %u %c", &n, &x) == 1 && n && n <= 60) usb_test(n, false);
     else if (sscanf(command, "P4USB %u %7s %c", &n, how, &x) == 2 && n && n <= 60 && !strcmp(how, "direct")) usb_test(n, true);
+    else if (sscanf(command, "P4JPEG %u %c", &n, &x) == 1 && n <= 20000) jpeg_mode(n);
     else if (!strcmp(command, "P4RESET")) { reopen = true; say("OK\n"); }
     else say("ERR p4_command\n");
     command[0] = 0;

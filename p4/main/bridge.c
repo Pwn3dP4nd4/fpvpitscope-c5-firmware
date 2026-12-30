@@ -6,7 +6,6 @@
 
 #define LINES_MAX 64u
 #define PX_MAX 256u
-#define PAYLOAD_FIELD 8u          /* bytes in front of the pixels of each record */
 
 /* ---- C5 -> host ---------------------------------------------------------- */
 void br_c5_init(br_c5_t *b, br_crc_t crc_fn, br_out_t out, void *ctx) {
@@ -34,23 +33,26 @@ static bool parse_header(br_c5_t *b, uint32_t *len) {
     const int m = sscanf(line + 4, "%u %lld %u %u %u %n%x%n %d %d %u %u", &seq, &t, &records, &px, &x, &at, &crc, &end, &tip, &blank, &st, &bytes);
     if (m < 6 || end - at != 8 || records > LINES_MAX || px > PX_MAX) return false;
     if (line[2] == 'Z' && (m != 10 || bytes > BR_PAYLOAD_MAX)) return false;
-    *len = line[2] == 'Z' ? bytes : records * (PAYLOAD_FIELD + px);
+    *len = line[2] == 'Z' ? bytes : records * (BR_REC + px);
+    b->frame = (br_lines_t){ .seq = seq, .t_us = t, .px = px, .records = records, .payload = b->payload };
     b->want = crc; b->sum_at = 4 + at;
     return true;
 }
 
-/* The held VFS frame leaves as VFL */
-static void send_vfl(br_c5_t *b) {
+/* The held VFS frame leaves as VFL, or goes to b->lines */
+static void send_lines(br_c5_t *b) {
     word_sum_t s = {0};
     word_sum_add(&s, b->payload, b->pn);
+    const bool good = word_sum_end(&s) == b->want;
+    b->frames++; b->bad += !good;
+    b->state = BR_LINE;
+    if (b->lines && good && b->lines(b->ctx, &b->frame)) { b->hn = 0; return; }
     uint32_t crc = b->crc_fn(0, b->payload, b->pn);
-    b->frames++;
-    if (word_sum_end(&s) != b->want) { b->bad++; crc = ~crc; }     /* damaged on the way: the host must see it */
+    if (!good) crc = ~crc;                                     /* damaged on the way: the host must see it */
     for (unsigned k = 0; k < 8; k++) b->hdr[b->sum_at + (int)k] = (uint8_t) "0123456789abcdef"[(crc >> (28 - 4 * k)) & 15u];
     b->hdr[2] = 'L';
     release_header(b);
     if (b->pn) b->out(b->ctx, b->payload, b->pn);
-    b->state = BR_LINE;
 }
 
 static void header_byte(br_c5_t *b, uint8_t c) {
@@ -65,7 +67,7 @@ static void header_byte(br_c5_t *b, uint8_t c) {
     if (!parse_header(b, &len)) { release_header(b); return; }
     if (b->hdr[2] == 'S') {
         b->state = BR_VFS; b->left = len; b->pn = 0;
-        if (!len) send_vfl(b);
+        if (!len) send_lines(b);
         return;
     }
     release_header(b);
@@ -95,7 +97,7 @@ void br_c5_feed(br_c5_t *b, const uint8_t *p, size_t n) {
             if (k > b->left) k = b->left;
             memcpy(b->payload + b->pn, p, k);
             b->pn += (uint32_t)k;
-            if (!(b->left -= (uint32_t)k)) send_vfl(b);
+            if (!(b->left -= (uint32_t)k)) send_lines(b);
             break;
         }
         p += k; n -= k;

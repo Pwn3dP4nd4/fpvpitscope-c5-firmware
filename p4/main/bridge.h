@@ -18,10 +18,16 @@ typedef void (*br_command_t)(void *ctx, const char *line);
 
 #define BR_HDR_MAX 128u
 #define BR_PAYLOAD_MAX (64u * 264u)       /* a VFM frame of the C5 has up to 24 lines */
+#define BR_REC 8u                         /* bytes in front of the pixels of each line */
 #define BR_LINE_MAX 128u                  /* command line of the C5 */
+
+/* The lines of a good VFS frame */
+typedef struct { uint32_t seq; int64_t t_us; unsigned px, records; const uint8_t *payload; } br_lines_t;
 
 typedef struct {
     br_crc_t crc_fn; br_out_t out; void *ctx;
+    bool (*lines)(void *ctx, const br_lines_t *l);     /* NULL, or takes the lines instead of the host; false: not these */
+    br_lines_t frame;                     /* of the last header */
     uint32_t frames, bad;                 /* VFS frames converted; of them, with a wrong sum (sent with a wrong CRC) */
     enum { BR_LINE, BR_TEXT, BR_BINARY, BR_VFS } state;   /* line start, rest of a line, payload to pass, payload to check */
     uint8_t hdr[BR_HDR_MAX]; unsigned hn; /* start of a line; of a VFS frame it has not been sent yet */
