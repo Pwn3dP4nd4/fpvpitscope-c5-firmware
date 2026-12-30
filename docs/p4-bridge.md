@@ -5,8 +5,9 @@ El C5 demodula y manda las líneas al P4 por SDIO; el P4 las saca por USB. Para 
 
 **Probado en una 1V3 el 2026-12-30, por el USB Serial/JTAG** y con un VTX en R6: llega todo sin un solo dato dañado. El
 USB da 0,96 MB/s o solo 0,27 según el puerto del PC: en este, con dos controladores USB, los del chipset son los lentos. Con
-0,27 el C5 tira parte del vídeo aunque se le pidan 700 kB/s; falta repetir el vídeo por el puerto bueno. El High Speed está
-sin probar. Las medidas del SDIO: [sdio-speed-test.md](sdio-speed-test.md).
+0,27 el C5 tira parte del vídeo aunque se le pidan 700 kB/s. Por el puerto bueno, en 10 s: 2288 líneas/s de 256 px
+(0,66 MB/s), 10578 tramas sin daños ni pérdidas; el C5 tiró 609 líneas por CPU y se reenganchó 13 veces, sin saber por qué.
+El High Speed está sin probar. Las medidas del SDIO: [sdio-speed-test.md](sdio-speed-test.md).
 
 ## Por qué USB sale
 
