@@ -7,6 +7,8 @@
 /managed_components/
 /p4/managed_components/
 /artifacts/
+/sdio*.md
+/sdio*.log
 
 # Generated local configurations; retain source defaults
 /sdkconfig

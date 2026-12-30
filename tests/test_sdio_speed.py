@@ -13,14 +13,15 @@ PSTAT = ('PSTAT blocks 24414 bytes 199999488 lost 0 overruns 0 late 0 duty 1.000
 DSTAT = ('DSTAT vfm blocks 24414 lines 78000 sync 77990 fly 10 out 77900 drop_rate 0 drop_cut 100 vbi 0 vsyncs 250 '
          'relocks 0 acq 1 pol 1 std 1 qs 3 tip_khz -2100 blank_khz 300 T_ns 64000 bins_lp 0 cps_disc 1.00 '
          'cps_sync 0.50 cps_slice 1.20 drop_cpu 0')
+SDIO_VFM = 'SDIO ready 1 bytes 2048 buffers 8 pending 0 heap 60000 largest 30000 vfm_bs 1 vfm_lp 0 vfm_heap 9000 vfm_largest 5000'
 VFM_END = 'END VFM 6100 24414 0 0 78000 77900 0 stop'
 RUN_END = 'END SDIORUN blocks 10000 bytes 20480000 us 2000100 pending 0 xor 00000000 limit'
 
 
 def row(mode, **change):
-    p4 = P4 if mode != 'c' else P4.replace('lines 0', 'lines 77900').replace('frames 10000', 'frames 6100')
-    r = sp.result(mode, 40000, 2048, 16, p4, RUN_END if mode != 'c' else VFM_END, PSTAT if mode != 'a' else '',
-                  DSTAT if mode == 'c' else '')
+    p4 = P4 if mode in 'ab' else P4.replace('lines 0', 'lines 77900').replace('frames 10000', 'frames 6100')
+    r = sp.result(mode, 40000, 2048, 16, p4, RUN_END if mode in 'ab' else VFM_END, PSTAT if mode != 'a' else '',
+                  DSTAT if mode in 'cn' else '', SDIO_VFM if mode in 'cn' else '')
     r.update(change)
     return r
 
@@ -55,9 +56,22 @@ class Verdict(unittest.TestCase):
 
     def test_c_needs_every_line_not_6_MB_per_second(self):
         self.assertEqual(sp.problems(row('c', MBps=4.1)), [])
-        self.assertTrue(sp.problems(row('c', lines=77899)))
+        self.assertTrue(sp.problems(row('c', lines=77876)))
         self.assertTrue(sp.problems(row('c', dropped_lines=1)))
         self.assertTrue(sp.problems(row('c', dropped_frames=1)))
+
+    def test_the_frame_cut_by_the_stop_is_not_a_loss(self):
+        self.assertEqual(sp.problems(row('c', lines=77877)), [])               # up to 23 lines, all frames arrived
+        self.assertTrue(sp.problems(row('c', lines=77877, received=6099)))
+
+    def test_c_reports_a_run_without_the_bitscrambler(self):
+        self.assertIn('no BitScrambler', ' '.join(sp.problems(row('c', bs=0))))
+
+    def test_n_measures_the_c5_alone(self):
+        r = row('n', received=0, lines=0, MBps=0.0)
+        self.assertEqual(sp.problems(r), [])
+        self.assertAlmostEqual(r['lines_s'], 77900 / 5.0)
+        self.assertTrue(sp.problems(dict(r, dropped_lines=5)))
 
     def test_c_without_video_is_not_a_pass(self):
         self.assertIn('no video', ' '.join(sp.problems(row('c', lines=0, lines_c5=0))))
@@ -99,7 +113,7 @@ def c5_answers(line):
         return ['OK SDIORUN 1 0 2048 16', RUN_END]
     if line.startswith('VFM '):
         return ['OK VFM 20000000 2 256 0 0 0 0 8192']
-    return {'STOP': [VFM_END], 'PSTAT?': [PSTAT], 'DSTAT?': [DSTAT]}.get(line, ['OK'])
+    return {'STOP': [VFM_END], 'SDIO?': [SDIO_VFM], 'PSTAT?': [PSTAT], 'DSTAT?': [DSTAT]}.get(line, ['OK'])
 
 
 def p4_answers(line):
@@ -130,6 +144,17 @@ class Sweep(unittest.TestCase):
     def test_too_many_buffers_is_a_row_and_the_sweep_goes_on(self):
         rows = self.sweep(c5=lambda l: ['ERR sdio_config'] if l == 'SDIOCFG 2048 8' else c5_answers(l))
         self.assertEqual([r.get('error', '') for r in rows], ['C5: SDIOCFG 2048 8 -> ERR sdio_config', '', ''])
+
+    def test_n_discards_the_frames_in_the_c5(self):
+        self.sweep(modes='n')
+        self.assertIn('SDIOVFM 2', self.c5.sent)
+
+    def test_waits_for_a_p4_that_restarts_when_its_port_opens(self):
+        asked = []
+        def p4(line):
+            asked.append(line)
+            return [] if len(asked) == 1 else p4_answers(line)
+        self.assertEqual([r.get('error', '') for r in self.sweep(p4=p4)], [''] * 4)
 
     def test_silent_chip_is_an_error_row(self):
         rows = self.sweep(p4=lambda l: [])

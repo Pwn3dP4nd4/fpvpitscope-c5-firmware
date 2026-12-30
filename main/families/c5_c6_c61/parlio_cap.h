@@ -812,6 +812,20 @@ static void vfm_usb_adapt(vf_t *s) {
     s->rate_Bps = r;
     if (r < vfm_rate_min) vfm_rate_min = r;
 }
+#if CONFIG_ESP_SDR_SDIO_TEST
+/* Memory of the last VFM run (SDIO?): the SDIO buffers compete with it.  Without memory for the BitScrambler the run
+ * goes on with the CPU discriminator, and a hot buffer in LP SRAM is slow: neither shows in PSTAT? or DSTAT?. */
+static struct { bool bs; unsigned lp, heap, largest; } vfm_mem;   /* lp: bit per buffer: tab out bins runs spfx */
+static void vfm_mem_note(bool bs, const void *const *p, unsigned n) {
+    vfm_mem.bs = bs; vfm_mem.lp = 0;
+    for (unsigned k = 0; k < n; k++) if ((uintptr_t)p[k] >= 0x50000000u) vfm_mem.lp |= 1u << k;
+    vfm_mem.heap = heap_caps_get_free_size(MALLOC_CAP_DMA); vfm_mem.largest = heap_caps_get_largest_free_block(MALLOC_CAP_DMA);
+}
+/* one frame (at most 24 x 264 bytes + header): the SDIO buffers do the rest */
+#define VFM_RING (burst_serial_frames() == BURST_FRAMES_PORT ? 16384u : 8192u)
+#else
+#define VFM_RING 16384u
+#endif
 static bool vfm_run_p8(vf_t *s) {
     s->fin = 20000000; s->src = 1;
     if (!vf_init(s)) { reply("ERR vfm_args\n"); return false; }
@@ -827,7 +841,7 @@ static bool vfm_run_p8(vf_t *s) {
     vf_run_t *runs = heap_caps_malloc(384 * sizeof(vf_run_t), MALLOC_CAP_8BIT);
     uint8_t *zscr = vfz_mode ? heap_caps_malloc(VFZ_TAB * 4 + 4 * s->px + 8 + 260, MALLOC_CAP_8BIT) : NULL;   /* VFMZ table + encoder scratch */
     uint32_t *spfx = heap_caps_malloc(VF_SPFX * 4, MALLOC_CAP_8BIT);   /* fast slicer scratch (without it: the reference slicer) */
-    bool ring = tab && out && bins && runs && (!vc || cout) && (!vfz_mode || zscr) && ring_open_sz(16384);
+    bool ring = tab && out && bins && runs && (!vc || cout) && (!vfz_mode || zscr) && ring_open_sz(VFM_RING);
     if (!ring) {
         free(tab); free(out); free(bins); free(runs); free(cout); free(zscr); free(spfx);
         char e[64]; snprintf(e, sizeof(e), "ERR vfm_memory %u\n", (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)); reply(e); return false;
@@ -870,6 +884,9 @@ static bool vfm_run_p8(vf_t *s) {
     vfm_rate0 = vfm_rate_min = s->rate_Bps;
     memset(vfm_th, 0, sizeof(vfm_th)); memset(vfm_tmax, 0, sizeof(vfm_tmax)); uint32_t c_end = 0;
     const char *why = "stop";
+#if CONFIG_ESP_SDR_SDIO_TEST
+    vfm_mem_note(bsm, (const void *const[]){ tab, out, bins, runs, spfx }, 5);
+#endif
     int64_t last_progress = esp_timer_get_time(); unsigned last_tail = 0;
     for (;;) {
         uint32_t gap; int64_t t16;

@@ -151,6 +151,11 @@ cd $fw; & $py tools\sdio_speed.py --c5 $c5 --p4 $p4 --freq 5800 --out sdio.md
 Barre 20, 40 y 50 MHz, bloques de 1024, 2048 y 3584 bytes, y 4, 8 y 16 buffers. Se cambia con `--clocks`, `--blocks`
 (512 a 4092, múltiplo de 4), `--buffers` (1 a 32) y `--seconds`.
 
+El modo `n` (`--modes n`) es el c sin transporte: el C5 demodula y tira las tramas. Dice cuántas líneas da el receptor
+por sí solo, para saber si las que faltan en el c son culpa del SDIO. Las columnas `bs`, `lp` y `heap` dicen con qué
+memoria trabajó el vídeo: `bs` 0 es que no cupo el BitScrambler y demoduló la CPU, y `lp` distinto de 0, que algún buffer
+quedó en la LP SRAM, que es lenta. Todo lo que dicen los chips queda en `sdio-raw.log`.
+
 ### Si algo falla
 
 | Síntoma | Qué probar |
@@ -160,6 +165,8 @@ Barre 20, 40 y 50 MHz, bloques de 1024, 2048 y 3584 bytes, y 4, 8 y 16 buffers. 
 | `ERR sdio_config` o `ERR vfm_memory` | No hay memoria en el C5 para tantos buffers, o para ellos y el vídeo a la vez. Es de esperar en las combinaciones más grandes; el barrido sigue. `SDIO?` en la UART del C5 dice cuánta queda. |
 | Errores de `crc` o `ioerr` solo a 40 o 50 MHz | Repetir con `--phase 0`, `1` y `3` (por defecto 2, el valor de la prueba P4 + C5 de ESP-IDF). |
 | `no video` en el modo c | El C5 no engancha la señal: revisar `--freq` y la distancia al VTX. |
+| `no BitScrambler (memory)` | No quedó memoria para él: menos `--buffers` o bloques más pequeños. |
+| `C5 dropped ... lines` | La CPU del C5 no llega. Comparar con el modo `n`. |
 | `bufwait` alto en `STAT?` del P4 | El límite es la comprobación en el P4, no el SDIO. |
 
 50 MHz es la velocidad máxima de SDIO y no la garantiza nadie en este módulo.

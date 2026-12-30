@@ -5,8 +5,8 @@
  *   SDIOCFG <bytes> <n>      n send buffers (= test blocks) of <bytes>, 512..4092, multiple of 4
  *   SDIORUN <s> [<parlio>]   test blocks as fast as the link takes them; parlio 1: with the PARLIO receiver at
  *                            40 MS/s, every word of it read once as PRUN does (PSTAT? afterwards)
- *   SDIOVFM <0|1>            the frames of VFM (and STREAM...) go over SDIO, replies stay on UART0
- *   SDIO?                    link state and free heap
+ *   SDIOVFM <0|1|2>          the frames of VFM (and STREAM...) go to UART0, SDIO or nowhere; replies stay on UART0
+ *   SDIO?                    link state, free heap and memory of the last VFM run
  * The P4 side is p4/, the sweep is tools/sdio_speed.py, the procedure docs/sdio-speed-test.md. */
 #pragma once
 #include "sdio_link.h"
@@ -80,8 +80,9 @@ static void sdt_run(unsigned seconds, bool parlio) {
 static bool sdio_test_command(const char *line) {
     unsigned a, b = 0; char c; int m;
     if (!strcmp(line, "SDIO?")) {
-        char h[128]; snprintf(h, sizeof(h), "SDIO ready %u bytes %u buffers %u pending %u heap %u largest %u\n", sdt_ready, (unsigned)sdio_link_buf_size(), sdio_link_slots(),
-                              sdt_ready ? sdio_link_pending() : 0, (unsigned)heap_caps_get_free_size(MALLOC_CAP_DMA), (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_DMA));
+        char h[200]; snprintf(h, sizeof(h), "SDIO ready %u bytes %u buffers %u pending %u heap %u largest %u vfm_bs %u vfm_lp %u vfm_heap %u vfm_largest %u\n", sdt_ready, (unsigned)sdio_link_buf_size(), sdio_link_slots(),
+                              sdt_ready ? sdio_link_pending() : 0, (unsigned)heap_caps_get_free_size(MALLOC_CAP_DMA), (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_DMA),
+                              vfm_mem.bs, vfm_mem.lp, vfm_mem.heap, vfm_mem.largest);
         reply(h); return true;
     }
     if (strncmp(line, "SDIO", 4)) return false;
@@ -93,9 +94,9 @@ static bool sdio_test_command(const char *line) {
         if (!sdio_link_slots() || sdio_link_pending()) { reply("ERR sdio_busy\n"); return true; }
         sdt_run(a, b != 0); return true;
     }
-    if (sscanf(line, "SDIOVFM %u %c", &a, &c) == 1 && a <= 1) {
+    if (sscanf(line, "SDIOVFM %u %c", &a, &c) == 1 && a <= BURST_FRAMES_DISCARD) {
         if (!sdio_link_slots()) { reply("ERR sdio_busy\n"); return true; }
-        burst_serial_frames_to_sdio(a != 0); reply("OK\n"); return true;
+        burst_serial_set_frames((burst_frames_t)a); reply("OK\n"); return true;
     }
     reply("ERR sdio_args\n"); return true;
 }

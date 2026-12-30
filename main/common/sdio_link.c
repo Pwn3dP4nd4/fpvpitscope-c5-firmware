@@ -16,7 +16,7 @@
 #include "hal/sdio_slave_ll.h"
 #include "hal/sdio_slave_periph.h"
 
-#define RX_SLOTS 8u
+#define RX_SLOTS 2u               /* commands only: the memory is needed for sending */
 #define TX_FLUSH_US 300          /* coalesce small writes for at most this long */
 #define DMA_MEM (MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT | MALLOC_CAP_DMA)
 
