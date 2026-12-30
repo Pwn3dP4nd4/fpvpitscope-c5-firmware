@@ -4,7 +4,7 @@
  * Polled SDIO slave on the HAL; see sdio_link.h.  Modelled on ESP-IDF's esp_driver_sdio/src/sdio_slave.c (Apache-2.0,
  * Espressif Systems) with the interrupt handler replaced by sdio_link_poll(). */
 #include "sdkconfig.h"
-#if CONFIG_ESP_SDR_SDIO_TEST
+#if CONFIG_ESP_SDR_SDIO
 #include "sdio_link.h"
 #include <string.h>
 #include "driver/gpio.h"
@@ -110,6 +110,8 @@ static void tx_recycle(void) {
     (void)sdio_slave_hal_send_new_packet_if_exist(&hal);   /* not while the previous chain is being read */
 }
 
+bool sdio_link_ready(void) { return ready; }
+
 bool sdio_link_config(size_t size, unsigned n) {
     sdio_link_poll();
     if (sdio_link_pending() || !size || size > SDIO_LINK_BUF_MAX || (size & 3) || !n || n > SDIO_LINK_SLOTS_MAX) return false;
@@ -163,6 +165,11 @@ int sdio_link_write(const void *p, size_t n) {
     return (int)n;
 }
 
+void sdio_link_flush(void) {
+    tx_queue_open();
+    tx_recycle();
+}
+
 unsigned sdio_link_pending(void) { return tx_queued + (tx_open >= 0 && tx_open_len ? 1u : 0u); }
 
 /* ---- receive ------------------------------------------------------------ */
@@ -178,6 +185,7 @@ static void rx_poll(void) {
 }
 
 int sdio_link_read(void *buf, size_t n) {
+    if (!ready) return 0;
     rx_poll();
     uint8_t *out = buf;
     size_t got = 0;

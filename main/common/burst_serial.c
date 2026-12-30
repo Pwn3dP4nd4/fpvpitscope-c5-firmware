@@ -1,4 +1,4 @@
-/* The burst protocol is shared by native USB Serial/JTAG and UART0. */
+/* The burst protocol is shared by native USB Serial/JTAG, UART0 and, behind an ESP32-P4, SDIO. */
 #include "burst_serial.h"
 #include <stdint.h>
 #include <string.h>
@@ -14,8 +14,11 @@
 #include "hal/usb_serial_jtag_ll.h"
 #endif
 #include "sdkconfig.h"
-#if CONFIG_ESP_SDR_SDIO_TEST
+#if CONFIG_ESP_SDR_SDIO
 #include "sdio_link.h"
+/* Measured with 256 px video: 4 buffers lose no more lines than 8 and leave 8 KB more heap (docs/sdio-speed-test.md) */
+#define SDIO_BUF_SIZE 2048u
+#define SDIO_BUFS 4u
 #endif
 #if CONFIG_IDF_TARGET_ESP32S2
 #include "esp_private/usb_console.h"
@@ -97,6 +100,9 @@ void burst_serial_init(void) {
     ESP_ERROR_CHECK(uart_driver_install(UART_NUM_0, 8192, 0, 0, NULL, 0));
     ESP_ERROR_CHECK(uart_flush_input(UART_NUM_0));
 #endif
+#if CONFIG_ESP_SDR_SDIO
+    if (sdio_link_init()) (void)sdio_link_config(SDIO_BUF_SIZE, SDIO_BUFS);
+#endif
 }
 
 burst_serial_port_t burst_serial_port(void) { return active_port; }
@@ -105,6 +111,12 @@ unsigned burst_serial_baud(void) {
 }
 
 static int read_port(burst_serial_port_t port, void *buffer, size_t size) {
+#if CONFIG_ESP_SDR_SDIO
+    if (port == BURST_SERIAL_SDIO) {
+        sdio_link_poll();        /* no interrupt feeds the link, and every loop that waits or runs reads its port */
+        return sdio_link_read(buffer, size);
+    }
+#endif
     if (port == BURST_SERIAL_UART) {
 #if CONFIG_ESP_SDR_UART_ENABLED
         return uart_read_bytes(UART_NUM_0, buffer, size, 0);
@@ -144,6 +156,9 @@ int IRAM_ATTR burst_serial_try_send(const void *data, size_t size) {
 #if CONFIG_ESP_SDR_SDIO_TEST
     if (frames_to == BURST_FRAMES_SDIO || frames_to == BURST_FRAMES_SDIO_SUM) return sdio_link_write(data, size);
     if (frames_to == BURST_FRAMES_DISCARD) return (int)size;
+#endif
+#if CONFIG_ESP_SDR_SDIO
+    if (active_port == BURST_SERIAL_SDIO) return sdio_link_write(data, size);
 #endif
     const uint8_t *p = data;
     size_t done = 0;
@@ -316,6 +331,12 @@ bool IRAM_ATTR burst_serial_send(const void *data, size_t size) {
     while (size) {
         if (esp_timer_get_time() >= deadline) return false;
         int sent;
+#if CONFIG_ESP_SDR_SDIO
+        if (active_port == BURST_SERIAL_SDIO) {
+            sent = sdio_link_write(p, size);
+            if (!sent) taskYIELD();       /* a buffer comes back as soon as the P4 has read it */
+        } else
+#endif
         if (active_port == BURST_SERIAL_UART) {
             sent = uart_tx_chars(UART_NUM_0, (const char *)p, size > 128 ? 128 : size);
             if (sent < 0) return false;
@@ -338,6 +359,9 @@ bool IRAM_ATTR burst_serial_send(const void *data, size_t size) {
         p += sent;
         size -= sent;
     }
+#if CONFIG_ESP_SDR_SDIO
+    if (active_port == BURST_SERIAL_SDIO) sdio_link_flush();
+#endif
 #if SOC_USB_SERIAL_JTAG_SUPPORTED
     if (active_port == BURST_SERIAL_USB && original && original % 64 == 0) {
         while (!usb_serial_jtag_ll_txfifo_writable())

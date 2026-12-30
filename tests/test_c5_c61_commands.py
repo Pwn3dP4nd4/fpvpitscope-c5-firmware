@@ -32,7 +32,9 @@ static int rx_filter,rx_analog_filter;
 static bool rx_ready;
 static unsigned rx_channel_mode,preparations;
 static char response[256];
-static int burst_serial_port(void) { return 1; }
+#define BURST_SERIAL_SDIO 2
+static int serial_port=1;
+static int burst_serial_port(void) { return serial_port; }
 static unsigned burst_serial_baud(void) { return 921600; }
 #define spectrum_acquire NULL
 static bool spectrum_command(const char *s,unsigned f,void *acquire){return false;}
@@ -81,6 +83,14 @@ int main(void) {
  for(unsigned f=100;f<=6000;f++){char cmd[32];snprintf(cmd,sizeof(cmd),"FREQ %u",f);command(cmd);assert(!strcmp(response,"OK\n") && frequency_mhz==f);}
  command("CAPS");assert(strstr(response,"DUALSERIAL"));
  command("TRANSPORT?");assert(!strcmp(response,"TRANSPORT UART 921600\n"));
+ char wired[256];command("CAPS");strcpy(wired,response);assert(!strstr(wired,"VFM256"));
+#if CONFIG_ESP_SDR_SDIO
+ /* over SDIO: the same tokens and one more */
+ serial_port=BURST_SERIAL_SDIO;
+ command("TRANSPORT?");assert(!strncmp(response,"TRANSPORT SDIO ",15));
+ command("CAPS");assert(!strncmp(response,wired,strlen(wired)-1) && !strcmp(response+strlen(wired)-1," VFM256\n"));
+ serial_port=1;
+#endif
  command("LIMITS?");
  assert(strstr(response,CONFIG_IDF_TARGET_ESP32C61?"[13,54,1,0]":"[11,48,1,0]"));
  assert(strstr(response,"80000000,40000000,20000000,10000000,8000000,4000000"));
@@ -154,7 +164,7 @@ int main(void) {
 '''
         with tempfile.TemporaryDirectory() as tmp:
             path=Path(tmp)/'commands.c';path.write_text(stub+handler+check)
-            for c61 in [0,1]:
-                binary=Path(tmp)/f'commands-{c61}'
-                subprocess.run(['cc','-std=c11','-DCONFIG_IDF_TARGET_ESP32C6=0','-I'+str(Path(__file__).resolve().parents[1]/'main/targets/esp32c61'),'-I'+str(Path(__file__).resolve().parents[1]/'main/common'),f'-DCONFIG_IDF_TARGET_ESP32C61={c61}',f'-DCONFIG_IDF_TARGET_ESP32C5={1-c61}',str(path),'-o',str(binary)],check=True)
+            for c61,sdio in [(0,0),(1,0),(0,1)]:
+                binary=Path(tmp)/f'commands-{c61}-{sdio}'
+                subprocess.run(['cc','-std=c11','-DCONFIG_IDF_TARGET_ESP32C6=0','-I'+str(Path(__file__).resolve().parents[1]/'main/targets/esp32c61'),'-I'+str(Path(__file__).resolve().parents[1]/'main/common'),f'-DCONFIG_IDF_TARGET_ESP32C61={c61}',f'-DCONFIG_IDF_TARGET_ESP32C5={1-c61}',f'-DCONFIG_ESP_SDR_SDIO={sdio}',str(path),'-o',str(binary)],check=True)
                 subprocess.run([str(binary)],check=True)

@@ -287,16 +287,10 @@ void app_main(void) {
     (void)usb_serial_jtag_wait_tx_done(pdMS_TO_TICKS(100));
     ESP_ERROR_CHECK(usb_serial_jtag_driver_uninstall());
     burst_serial_init();
-#if CONFIG_ESP_SDR_SDIO_TEST
-    sdt_ready=sdio_link_init();
-#endif
     char line[128];int owner=-1;int64_t lease_deadline=0;
     for(;;) {
         if(esp_timer_get_time()>=lease_deadline)owner=-1;
         int status=burst_serial_poll_line(line,sizeof(line));
-#if CONFIG_ESP_SDR_SDIO_TEST
-        sdio_link_poll();
-#endif
         if(!status){vTaskDelay(1);continue;}
         int port=burst_serial_port();
         if(owner>=0 && owner!=port){reply("ERR busy\n");continue;}
@@ -311,6 +305,11 @@ void app_main(void) {
 static void handle_command(char *line) {
 #ifndef CAP_MAX_WORDS
 #define CAP_MAX_WORDS IQ_WORDS   /* C5: BIGCAP limit from c5_opt_caps.h */
+#endif
+#if CONFIG_ESP_SDR_SDIO
+#define ON_SDIO (burst_serial_port()==BURST_SERIAL_SDIO)
+#else
+#define ON_SDIO false
 #endif
 #ifdef RING_PROBE
     if(ring_probe_command(line)) return;
@@ -337,7 +336,7 @@ static void handle_command(char *line) {
     if(!strcmp(line,"RELEASE")){reply("OK\n");return;}
     if(!strcmp(line,"TRANSPORT?")) {
         char h[64];snprintf(h,sizeof(h),"TRANSPORT %s %u\n",
-            burst_serial_port()==BURST_SERIAL_UART?"UART":"USB",burst_serial_baud());
+            ON_SDIO?"SDIO":burst_serial_port()==BURST_SERIAL_UART?"UART":"USB",burst_serial_baud());
         reply(h);return;
     }
 #ifdef FILTER_REGISTER_PROBE
@@ -371,7 +370,7 @@ static void handle_command(char *line) {
         else if(sscanf(line,"ADCCLOCK %u %c",&n,&extra)==1 && (n<2 || n==4)) {probe_adc=n;reply("OK\n");}
 #endif
         else if(!strcmp(line,"CAPS")) {
-            reply("CAPS SPEC SPECN SPECCAPS SPECSTAT DCT UARTBAUD RXLIMITS GAIN HWAGC IQ8 SERIALLEASE"
+            static const char caps[]="CAPS SPEC SPECN SPECCAPS SPECSTAT DCT UARTBAUD RXLIMITS GAIN HWAGC IQ8 SERIALLEASE"
                   " TUNEEXT"
 #if !CONFIG_IDF_TARGET_ESP32C6
                   " LPF LPF12"
@@ -383,7 +382,13 @@ static void handle_command(char *line) {
 #if CONFIG_ESP_SDR_UART_ENABLED
                   " DUALSERIAL"
 #endif
-                  "\n");
+                  "\n";
+            if(ON_SDIO) {
+                /* VFM256: this transport carries every line of VFM 2 2 256 0 0 <sel> 0 (256 px, uncompressed, no
+                 * rate limit) */
+                char answer[sizeof(caps)+8];
+                snprintf(answer,sizeof(answer),"%.*s VFM256\n",(int)sizeof(caps)-2,caps);reply(answer);
+            } else reply(caps);
         }
         else if(!strcmp(line,"RANGE?")){reply(RX_TUNING_RANGE_REPLY);}
 #if CONFIG_IDF_TARGET_ESP32C5 || CONFIG_IDF_TARGET_ESP32C61 || CONFIG_IDF_TARGET_ESP32C6

@@ -62,12 +62,21 @@ menu "ESP-SDR transport"
             Default PARLIO pads 1 2 3 4 5 6 23 24: GPIO 0, 7-10, 13 and 14 of
             this C5 are wired to the ESP32-P4 inside the module.
 
+    config ESP_SDR_SDIO
+        bool "SDIO transport to the ESP32-P4"
+        depends on ESP_SDR_BOARD_WTDKP4C5_S1
+        default y
+        help
+            The protocol is also served over the SDIO slave (common/sdio_link.h),
+            next to UART0; the ESP32-P4 takes it to its USB (p4/, bridge).
+            GPIO 13 and 14 leave the USB Serial/JTAG, which has no connector
+            on this board.
+
     config ESP_SDR_SDIO_TEST
         bool "Speed test of the SDIO link to the ESP32-P4"
-        depends on ESP_SDR_BOARD_WTDKP4C5_S1
+        depends on ESP_SDR_SDIO
         default n
         help
-            Adds the SDIO slave and the SDIO... commands of sdio_test.h.
-            GPIO 13 and 14 leave the USB Serial/JTAG: only UART0 answers.
+            Adds the SDIO... commands of sdio_test.h.
 
 endmenu

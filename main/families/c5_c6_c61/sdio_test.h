@@ -13,7 +13,6 @@
 #include "sdio_link.h"
 #include "sdio_test_proto.h"
 
-static bool sdt_ready;                            /* the slave came up at boot */
 static uint32_t sdt_crc[SDIO_LINK_SLOTS_MAX];     /* CRC of the payload of each buffer, fixed for a run */
 typedef struct { uint32_t seq; uint64_t bytes; } sdt_t;
 
@@ -81,13 +80,13 @@ static void sdt_run(unsigned seconds, bool parlio) {
 static bool sdio_test_command(const char *line) {
     unsigned a, b = 0; char c; int m;
     if (!strcmp(line, "SDIO?")) {
-        char h[200]; snprintf(h, sizeof(h), "SDIO ready %u bytes %u buffers %u pending %u heap %u largest %u vfm_bs %u vfm_lp %u vfm_heap %u vfm_largest %u\n", sdt_ready, (unsigned)sdio_link_buf_size(), sdio_link_slots(),
-                              sdt_ready ? sdio_link_pending() : 0, (unsigned)heap_caps_get_free_size(MALLOC_CAP_DMA), (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_DMA),
+        char h[200]; snprintf(h, sizeof(h), "SDIO ready %u bytes %u buffers %u pending %u heap %u largest %u vfm_bs %u vfm_lp %u vfm_heap %u vfm_largest %u\n", sdio_link_ready(), (unsigned)sdio_link_buf_size(), sdio_link_slots(),
+                              sdio_link_ready() ? sdio_link_pending() : 0, (unsigned)heap_caps_get_free_size(MALLOC_CAP_DMA), (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_DMA),
                               vfm_mem.bs, vfm_mem.lp, vfm_mem.heap, vfm_mem.largest);
         reply(h); return true;
     }
     if (strncmp(line, "SDIO", 4)) return false;
-    if (!sdt_ready) { reply("ERR sdio_not_ready\n"); return true; }
+    if (!sdio_link_ready()) { reply("ERR sdio_not_ready\n"); return true; }
     if (sscanf(line, "SDIOCFG %u %u %c", &a, &b, &c) == 2 && a >= 512) {
         reply(sdio_link_config(a, b) ? "OK\n" : "ERR sdio_config\n"); return true;
     }

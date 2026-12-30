@@ -3,7 +3,14 @@
 #include <stdbool.h>
 #include <stddef.h>
 
-typedef enum { BURST_SERIAL_USB, BURST_SERIAL_UART, BURST_SERIAL_COUNT } burst_serial_port_t;
+#include "sdkconfig.h"
+typedef enum {
+    BURST_SERIAL_USB, BURST_SERIAL_UART,
+#if CONFIG_ESP_SDR_SDIO
+    BURST_SERIAL_SDIO,      /* to the ESP32-P4, sdio_link.h */
+#endif
+    BURST_SERIAL_COUNT
+} burst_serial_port_t;
 
 void burst_serial_init(void);
 /* 1: complete line, -1: overlong line, 0: idle. Each port has its own parser.

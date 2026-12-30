@@ -37,7 +37,7 @@
 #include "soc/gpio_reg.h"
 #include "crc_fast.h"
 #include "parlio_pins.h"
-#if CONFIG_ESP_SDR_SDIO_TEST
+#if CONFIG_ESP_SDR_SDIO
 #include "sdio_link.h"
 #endif
 
@@ -821,13 +821,20 @@ static void vfm_mem_note(bool bs, const void *const *p, unsigned n) {
     for (unsigned k = 0; k < n; k++) if ((uintptr_t)p[k] >= 0x50000000u) vfm_mem.lp |= 1u << k;
     vfm_mem.heap = heap_caps_get_free_size(MALLOC_CAP_DMA); vfm_mem.largest = heap_caps_get_largest_free_block(MALLOC_CAP_DMA);
 }
-/* one frame (at most 24 x 264 bytes + header): the SDIO buffers do the rest */
-#define VFM_WORD_SUM (burst_serial_frames() == BURST_FRAMES_SDIO_SUM)   /* ~4 cycles/byte less than the CRC-32 */
-#define VFM_RING (burst_serial_frames() == BURST_FRAMES_PORT ? 16384u : 8192u)
-#else
-#define VFM_WORD_SUM 0
-#define VFM_RING 16384u
 #endif
+#if CONFIG_ESP_SDR_SDIO_TEST
+#define VFM_SDIO (burst_serial_port() == BURST_SERIAL_SDIO || burst_serial_frames() != BURST_FRAMES_PORT)
+#define VFM_WORD_SUM (burst_serial_port() == BURST_SERIAL_SDIO || burst_serial_frames() == BURST_FRAMES_SDIO_SUM)
+#elif CONFIG_ESP_SDR_SDIO
+#define VFM_SDIO (burst_serial_port() == BURST_SERIAL_SDIO)
+/* To the P4 the frames are called VFS and carry the word sum of VFMZ, ~4 cycles/byte less than the CRC-32: with it the
+ * CPU governor shed 3 % of the lines at px 256.  The P4 checks it and sends the host VFL with the CRC-32. */
+#define VFM_WORD_SUM VFM_SDIO
+#else
+#define VFM_SDIO 0
+#define VFM_WORD_SUM 0
+#endif
+#define VFM_RING (VFM_SDIO ? 8192u : 16384u)   /* SDIO: one frame (at most 24 x 264 bytes + header), its buffers do the rest */
 static bool vfm_run_p8(vf_t *s) {
     s->fin = 20000000; s->src = 1;
     if (!vf_init(s)) { reply("ERR vfm_args\n"); return false; }
@@ -936,7 +943,7 @@ static bool vfm_run_p8(vf_t *s) {
                 unsigned bytes = fbytes;
                 const uint32_t crc = s->z || VFM_WORD_SUM ? vfz_sum(out, bytes) : crcf(0, out, bytes);   /* VFZ: word sum, VFL: CRC-32 */
                 const int hl = vfm_hdr(h, s->z, seq, ft_us, fnl, s->px, pend_gap, crc, vf_khz(s, s->tip16), vf_khz(s, s->blank16), vf_state(s), bytes);
-                if (VFM_WORD_SUM) h[2] = 'S';
+                if (VFM_WORD_SUM && !s->z) h[2] = 'S';
                 if (!ring_frame(h, hl, out, bytes)) overruns++;
                 vfm_usb_adapt(s);
                 seq++; pend_gap = 0; idle = 0;
@@ -973,7 +980,7 @@ static bool vfm_run_p8(vf_t *s) {
             c_drop_seen = dr;
         }
         e.work_cyc += wc;
-#if CONFIG_ESP_SDR_SDIO_TEST
+#if CONFIG_ESP_SDR_SDIO
         ring_pump(); sdio_link_poll();   /* no interrupt feeds the link: every block, not only with a frame */
 #endif
         char l[48]; if (burst_serial_poll_run_line(l, sizeof(l))) break;

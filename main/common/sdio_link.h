@@ -18,12 +18,14 @@
 #define SDIO_LINK_BUF_MAX 4092u    /* DMA descriptor limit, multiple of 4 */
 
 bool sdio_link_init(void);                       /* pads, slave and receive buffers; no send buffers yet */
+bool sdio_link_ready(void);
 bool sdio_link_config(size_t size, unsigned n);  /* send buffers; false: still sending, or no memory (then none) */
 size_t sdio_link_buf_size(void);
 unsigned sdio_link_slots(void);
 void sdio_link_poll(void);                       /* recycle finished TX, start queued, flush stale; harmless without init */
 
 int sdio_link_write(const void *p, size_t n);    /* copies; bytes accepted, 0 if the link is full */
+void sdio_link_flush(void);                      /* end of a reply: do not wait for more to fill the buffer */
 unsigned sdio_link_pending(void);                /* buffers queued or open, 0 when idle */
 
 /* In place, not to be mixed with sdio_link_write: a free slot (or -1), its buffer, and queueing it.  The contents of
