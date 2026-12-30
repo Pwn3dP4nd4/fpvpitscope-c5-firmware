@@ -112,6 +112,15 @@ class Compressed(unittest.TestCase):
                           'VFMZ 1', 'VFM 2 2 128 0 0 1 850', 'VFMZ 0'])
         self.assertEqual(port.asked[-1], 'GAIN HARDWARE')
 
+    def test_a_slow_usb_port_stops_the_comparison(self):
+        port = FakeBridge(b'jtag')
+        answer = port.answer
+        port.answer = lambda line: answer(line).replace(b'us 5000 ', b'us 758000 ')
+        with tempfile.TemporaryDirectory() as d:
+            found = bt.compare(port, 5843, 0.05, Path(d), log=lambda s: None)
+        self.assertEqual(found, ['USB at 0.27 MB/s, below 0.7: try another USB port of the PC'])
+        self.assertFalse([c for c in port.asked if c.startswith('VFM')])
+
     def test_a_mode_that_does_not_start_does_not_stop_the_others(self):
         port = FakeBridge(b'jtag')
         answer = port.answer

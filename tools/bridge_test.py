@@ -211,8 +211,10 @@ def record_mode(h, z, px, seconds):
 
 def compare(port, freq, seconds, out, log=print):
     """The video of each of MODES by the USB in use; its picture goes to the folder `out`.  Returns what is wrong."""
-    h, _ = start(port, log)
-    found = []
+    h, usb = start(port, log)
+    found = slow_usb(usb, usb_alone(h, 1)['MBps'])
+    if found:
+        return found                      # it would compare the port of the PC, not the video
     for command in ('VFMSRC 2', f'FREQ {freq - LO_BELOW_MHZ}', f'GAIN MANUAL {GAIN}'):
         h.ask(command)
     for z, px in MODES:
@@ -264,6 +266,12 @@ def run(port, freq, seconds, log=print):
     return dict(usb=usb, blocks=blocks, video=video, caps=caps, transport=transport, p4=fields(after))
 
 
+def slow_usb(usb, rate):
+    if usb == 'hs' or rate >= FS_KBPS / 1000:
+        return []
+    return [f'USB at {rate:.2f} MB/s, below {FS_KBPS / 1000}: try another USB port of the PC']
+
+
 def frame_problems(v):
     out = []
     if not v['lines_c5']:
@@ -280,8 +288,7 @@ def problems(r):
         out.append(f"USB: {b['bad']} bad and {b['missing']} missing blocks, end {b['why']}")
     if r['usb'] == 'hs' and b['MBps'] < HS_NEED_MBPS:
         out.append(f"USB below {HS_NEED_MBPS:.0f} MB/s")
-    if r['usb'] != 'hs' and b['MBps'] < FS_KBPS / 1000:
-        out.append(f"USB at {b['MBps']:.2f} MB/s, below {FS_KBPS / 1000}: try another USB port of the PC")
+    out += slow_usb(r['usb'], b['MBps'])
     if not r['transport'].startswith('TRANSPORT SDIO') or 'VFM256' not in r['caps'].split():
         out.append('the C5 does not announce VFM256 over SDIO: is its firmware the one of esp32c5-wtdkp4c5-s1?')
     out += frame_problems(v)
