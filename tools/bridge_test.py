@@ -7,10 +7,13 @@ the speed of the USB alone, and then the 256 px video of the C5, checking the CR
   python tools/bridge_test.py --port COM14 --freq 5843
   python tools/bridge_test.py --port COM14 --diagnose      what holds a slow USB back
   python tools/bridge_test.py --port COM14 --compressed    the compressed video (VFMZ) by the full speed USB, with a picture of each mode
+  python tools/bridge_test.py --port COM14 --jpeg          256 px compressed by the P4 (P4JPEG), with its video
 """
 import argparse
 import re
+import shutil
 import struct
+import subprocess
 import sys
 import time
 import zlib
@@ -86,6 +89,35 @@ def check_video(data):
     words = end.split()                   # END VFM frames blocks lost overruns lines lines_sent dropped_rate why
     return dict(frames=frames, lines=lines, bad=bad, stray=stray, bytes=size, missing=int(words[2]) - frames,
                 overruns=int(words[5]), lines_c5=int(words[7]), dropped_rate=int(words[8]), why=words[-1], records=records)
+
+
+VFJ = re.compile(rb'VFJ (\d+) \d+ (\d+) \d+ (\d+) ([0-9a-f]{8}) (\d+) \d+ (\d+) (\d+)\n')            # p4/main/picture.h
+
+
+def check_fields(data):
+    end_at, end = last_line(data, b'END VFM')
+    if not data.startswith(b'OK VFM'):
+        raise TestError(f'VFM -> {bytes(data[:60])!r}')
+    at = data.index(b'\n') + 1
+    fields_, bad, stray, rows, rows_missing, quality, last = [], 0, 0, 0, 0, 0, -1     # fields_: (state, JPEG)
+    while at < end_at:
+        m = VFJ.match(data, at)
+        if not m:
+            n = data.find(b'VFJ ', at + 1, end_at)
+            n = end_at if n < 0 else n
+            stray, at = stray + n - at, n
+            continue
+        seq, n_rows, n_missing, crc, q, state, size = int(m[1]), int(m[2]), int(m[3]), int(m[4], 16), *map(int, m.groups()[4:])
+        stop = m.end() + size
+        picture_ = bytes(data[m.end():stop])
+        last = max(last, seq)
+        if stop > end_at or zlib.crc32(picture_) != crc:
+            bad, at = bad + 1, m.end()
+            continue
+        fields_.append((state, picture_))
+        rows, rows_missing, quality, at = rows + n_rows, rows_missing + n_missing, quality + q, stop
+    return dict(fields=fields_, bad=bad, stray=stray, missing=last + 1 - len(fields_) - bad, rows=rows, rows_missing=rows_missing,
+                quality=quality / max(1, len(fields_)), overruns=int(end.split()[5]))
 
 
 def last_lines(records, count):
@@ -244,6 +276,56 @@ def compare(port, freq, seconds, out, log=print):
     return found
 
 
+def run_jpeg(port, freq, seconds, out, log=print):
+    """256 px without compression to the P4, which sends JPEG.  Keeps the video in the folder `out`; returns what is wrong."""
+    h, usb = start(port, log)
+    found = slow_usb(usb, usb_alone(h, 1)['MBps'])
+    if found:
+        return found
+    for command in ('VFMSRC 2', f'FREQ {freq - LO_BELOW_MHZ}', f'GAIN MANUAL {GAIN}', 'VFMZ 0'):
+        h.ask(command)
+    try:
+        h.ask(f'P4JPEG {COMPRESSED_KBPS}')
+    except TestError as e:
+        raise TestError(f'{e}; if the P4 is not up to date, run it with -Flash') from None
+    port.reset_input_buffer()
+    port.write(b'VFM 2 2 256 0 0 1 0\n')
+    v = check_fields(h.collect(b'END VFM', seconds + 8, stop_after=seconds))
+    dstat = fields(h.ask('DSTAT?', 'DSTAT'))
+    log(h.ask('P4?', 'P4 '))
+    for command in ('P4JPEG 0', 'GAIN HARDWARE'):
+        h.ask(command)
+    n = len(v['fields'])
+    log(f"jpeg 256 px: {n / seconds:.1f} fields/s, {100 * (1 - v['rows_missing'] / max(1, v['rows'])):.1f} % of their lines, "
+        f"{sum(len(p) for _, p in v['fields']) / seconds / 1e6:.2f} MB/s, quality {v['quality']:.0f}, {v['bad']} bad and {v['missing']} missing fields, "
+        f"{v['stray']} stray bytes; dropped by the C5: {dstat['drop_cpu']} lines (CPU), {v['overruns']} frames; relocks {dstat['relocks']}")
+    if not n:
+        return ['no picture: the C5 has no vertical lock']
+    save_fields(Path(out), v['fields'], log)
+    if v['bad'] or v['missing'] or v['stray']:
+        found.append(f"jpeg: {v['bad']} bad and {v['missing']} missing fields, {v['stray']} stray bytes")
+    return found
+
+
+def save_fields(out, fields_, log):
+    """The fields as they came and, with ffmpeg, a video of them and a picture of the last two woven"""
+    raw = out / 'jpeg-256.mjpeg'
+    raw.write_bytes(b''.join(p for _, p in fields_))
+    log(f'  fields: {raw}')
+    ffmpeg = shutil.which('ffmpeg')
+    pair = next((k for k in range(len(fields_) - 2, -1, -1) if not fields_[k][0] & 2 and fields_[k + 1][0] & 2), None)
+    if not ffmpeg or pair is None:
+        return
+    rate = '60000/1001' if fields_[pair][0] & 4 else '50'
+    size, levels = f'scale={PICTURE_WIDTH}:576:flags=bilinear', f"lutyuv=y='clip((val-{BLACK})*255/{WHITE - BLACK},0,255)'"
+    two = b''.join(p for _, p in fields_[pair:pair + 2])
+    for name, data, how in (('jpeg-256.mp4', raw.read_bytes(), ['-vf', f'format=gray,{levels},{size},format=yuv420p', '-crf', '16']),
+                            ('jpeg-256.png', two, ['-vf', f'format=gray,{levels},weave,scale={PICTURE_WIDTH}:ih:flags=neighbor', '-frames:v', '1'])):
+        r = subprocess.run([ffmpeg, '-y', '-loglevel', 'error', '-f', 'mjpeg', '-framerate', rate, '-i', '-', *how, str(out / name)],
+                           input=data, capture_output=True)
+        log(f'  {out / name}' if not r.returncode else f"  {name}: {r.stderr.decode(errors='replace').strip()[:200]}")
+
+
 def run(port, freq, seconds, log=print):
     h, usb = start(port, log)
     blocks = usb_alone(h, seconds)
@@ -307,6 +389,7 @@ def main():
     p.add_argument('--seconds', type=int, default=10, help='of each of the two measurements')
     p.add_argument('--diagnose', action='store_true', help='only the USB, sent and read in two ways each')
     p.add_argument('--compressed', action='store_true', help='compare the plain and the compressed video')
+    p.add_argument('--jpeg', action='store_true', help='256 px compressed by the P4')
     p.add_argument('--out', help='also write the results to this file')
     a = p.parse_args()
     import serial                          # pyserial, part of the ESP-IDF environment
@@ -322,8 +405,11 @@ def main():
         if hasattr(port, 'set_buffer_size'):
             port.set_buffer_size(rx_size=1 << 20)
         try:
-            if a.compressed:
-                found = compare(port, a.freq, a.seconds, Path(a.out).parent if a.out else Path('.'), log)
+            folder = Path(a.out).parent if a.out else Path('.')
+            if a.jpeg:
+                found = run_jpeg(port, a.freq, a.seconds, folder, log)
+            elif a.compressed:
+                found = compare(port, a.freq, a.seconds, folder, log)
             elif a.diagnose:
                 diagnose(port, a.seconds, log)
                 found = []

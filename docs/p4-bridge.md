@@ -40,7 +40,26 @@ PC a trozos pequeños o grandes.
 
 Para comparar el vídeo normal con el comprimido (`VFMZ`) por Full Speed, `-Compressed -Seconds 5`: 256 px normal y 256, 192 y
 128 px comprimidos, con la sintonía de FPV-PitScope (2 MHz por debajo del VTX y ganancia fija). De cada uno da las líneas por
-segundo y guarda una imagen PNG junto a los resultados. Sin probar todavía en la placa.
+segundo y guarda una imagen PNG junto a los resultados. Medido el 2026-12-30 por el puerto bueno: normal 3185 líneas/s (22 %);
+comprimido, 256 px 5683 (39 %) y 192 px 8846 (61 %), por falta de CPU en el C5; 128 px, 14510: todas. Ni daños ni reenganches.
+
+## Vídeo comprimido por el P4 (`P4JPEG`)
+
+El C5 manda las líneas de 256 px sin comprimir y el P4 las junta en campos y los comprime con su periférico JPEG, para que
+quepan por el Full Speed. **Sin probar todavía en la placa.** Órdenes: `VFMZ 0`, `P4JPEG 850` (kB/s; `0` vuelve a las líneas) y
+`VFM 2 2 256 0 0 1 0`. En lugar de `VFL` sale, por cada campo:
+
+`VFJ <seq> <t_us> <filas> <px> <filas que faltan> <crc32> <calidad> <campo> <estado> <bytes>` y los `<bytes>` del JPEG gris
+
+Estado: 2 segundo campo, 4 NTSC. La calidad se ajusta sola a los kB/s pedidos. Las filas que no llegaron repiten la de encima.
+Sin enganche vertical no sale nada. El ancho debe ser múltiplo de 8; si no, salen como `VFL`. El color (`VFC`) pasa sin tocar.
+`P4?` da `jpeg_failed`, `jpeg_quality` y `jpeg_max_us`, lo que más ha tardado un campo.
+
+Para grabar los dos chips y probarlo (con ffmpeg instalado deja también un MP4 y un PNG):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File G:\DRONE\pitscope-c5-firmware\tools\bridge_test.ps1 -Flash -Jpeg -Freq 5843
+```
 
 `-DryRun` solo enseña lo que haría. No graba si faltan las copias de fábrica. Los resultados quedan en `medidas\<fecha>-puente`.
 La última línea es `RESULT OK` o lo que no pasa:

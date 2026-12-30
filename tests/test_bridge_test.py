@@ -133,6 +133,52 @@ class Compressed(unittest.TestCase):
         self.assertIn('VFM 2 2 128 0 0 1 850', port.asked)
 
 
+def vfj(seq, missing=0, state=0, data=b'\xff\xd8 a picture \xff\xd9'):
+    return f'VFJ {seq} 5000 288 256 {missing} {zlib.crc32(data):08x} 61 {seq} {state} {len(data)}\n'.encode() + data
+
+
+class Jpeg(unittest.TestCase):
+    def test_fields(self):
+        r = bt.check_fields(VFM_START + b''.join(vfj(k, missing=k, state=2 * (k % 2)) for k in range(4)) + b'END VFM 50 100 0 3 1200 1200 0 stop\n')
+        self.assertEqual((len(r['fields']), r['bad'], r['stray'], r['missing'], r['overruns']), (4, 0, 0, 0, 3))
+        self.assertEqual((r['rows'], r['rows_missing'], r['quality']), (1152, 6, 61))
+
+    def test_a_damaged_and_a_lost_field(self):
+        f = [bytearray(vfj(k)) for k in range(5)]
+        f[1][-3] ^= 1
+        r = bt.check_fields(VFM_START + b''.join(f[:3] + f[4:]) + b'END VFM 50 100 0 0 1200 1200 0 stop\n')
+        self.assertEqual((len(r['fields']), r['bad'], r['missing']), (3, 1, 1))
+        self.assertGreater(r['stray'], 0)
+
+    def run_it(self, port):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        return bt.run_jpeg(port, 5843, 0.05, Path(self.temp.name), log=lambda s: None)
+
+    def bridge(self, video):
+        port = FakeBridge(b'jtag')
+        answer = port.answer
+        port.answer = lambda line: VFM_START + video if line.startswith('VFM ') else answer(line)
+        return port
+
+    def test_the_run_keeps_the_video_and_leaves_the_bridge_as_it_was(self):
+        port = self.bridge(b''.join(map(vfj, range(9))))
+        self.assertEqual(self.run_it(port), [])
+        self.assertEqual((Path(self.temp.name) / 'jpeg-256.mjpeg').read_bytes(), b'\xff\xd8 a picture \xff\xd9' * 9)
+        asked = [c for c in port.asked if c.startswith(('VFM', 'P4JPEG', 'FREQ', 'GAIN'))]
+        self.assertEqual(asked, ['VFMSRC 2', 'FREQ 5841', 'GAIN MANUAL 60', 'VFMZ 0', 'P4JPEG 850', 'VFM 2 2 256 0 0 1 0', 'P4JPEG 0', 'GAIN HARDWARE'])
+
+    def test_no_fields_is_a_problem(self):
+        self.assertEqual(self.run_it(self.bridge(b'')), ['no picture: the C5 has no vertical lock'])
+
+    def test_a_bridge_without_jpeg_says_to_flash(self):
+        port = FakeBridge(b'jtag')
+        answer = port.answer
+        port.answer = lambda line: b'ERR p4_command\n' if line.startswith('P4JPEG') else answer(line)
+        with self.assertRaisesRegex(bt.TestError, '-Flash'):
+            self.run_it(port)
+
+
 class FakeBridge:
     """The answers of the P4 and the C5 to each line."""
     def __init__(self, usb=b'hs'):
