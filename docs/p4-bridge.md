@@ -38,6 +38,10 @@ powershell -ExecutionPolicy Bypass -File G:\DRONE\pitscope-c5-firmware\tools\bri
 Para ver qué frena el USB, sin vídeo ni VTX, `-Diagnose`: manda con el controlador de ESP-IDF o directo al FIFO, y lee en el
 PC a trozos pequeños o grandes.
 
+Para comparar el vídeo normal con el comprimido (`VFMZ`) por Full Speed, `-Compressed -Seconds 5`: 256 px normal y 256, 192 y
+128 px comprimidos, con la sintonía de FPV-PitScope (2 MHz por debajo del VTX y ganancia fija). De cada uno da las líneas por
+segundo y guarda una imagen PNG junto a los resultados. Sin probar todavía en la placa.
+
 `-DryRun` solo enseña lo que haría. No graba si faltan las copias de fábrica. Los resultados quedan en `medidas\<fecha>-puente`.
 La última línea es `RESULT OK` o lo que no pasa:
 

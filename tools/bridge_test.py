@@ -6,6 +6,7 @@ the speed of the USB alone, and then the 256 px video of the C5, checking the CR
 
   python tools/bridge_test.py --port COM14 --freq 5843
   python tools/bridge_test.py --port COM14 --diagnose      what holds a slow USB back
+  python tools/bridge_test.py --port COM14 --compressed    the compressed video (VFMZ) by the full speed USB, with a picture of each mode
 """
 import argparse
 import re
@@ -13,15 +14,25 @@ import struct
 import sys
 import time
 import zlib
+from pathlib import Path
 
 from sdio_speed import FRAME_LINES, TestError, fields
+from vfz import decode_records, frame_sum
 
 HS_NEED_MBPS = 6.0            # USB alone; the video needs 4.2
 FS_KBPS = 700                 # what is asked of the C5 on a full speed port, which cannot take every line
 DROPPED_MAX = 0.001           # lines the C5 may drop at high speed: 0.02 % measured without USB
 READ_LARGE = 65536            # --diagnose: one read of the port, instead of what has arrived
 SDT_MAGIC, SDT = 0x31544453, struct.Struct('<5I')     # sdio_test_proto.h
-VFL = re.compile(rb'VFL (\d+) \d+ (\d+) (\d+) \d+ ([0-9a-f]{8}) [^\n]*\n')
+VFL = re.compile(rb'VF([LZ]) (\d+) \d+ (\d+) (\d+) \d+ ([0-9a-f]{8}) [^\n]*?(\d+)\n')      # the last field of VFZ: its bytes
+
+# --compressed: (VFMZ, pixels per line), tuned as FPV-PitScope does (its src/c5_video.h and c5_backend.cpp)
+MODES = ((0, 256), (1, 256), (1, 192), (1, 128))
+COMPRESSED_KBPS, LO_BELOW_MHZ, GAIN = 850, 2, 60
+ACTIVE_LINES = 14400          # per second, PAL (576 x 25) and NTSC (480 x 30)
+VLOCK, NTSC = 8, 32           # flags of a line
+BLACK, WHITE, WRAPPED = 64, 213, 40                   # levels; below WRAPPED: white that went past 255
+PICTURE_LINES, PICTURE_WIDTH = 1500, 768              # the last lines received that make the picture
 
 
 def last_line(data, start):
@@ -57,22 +68,77 @@ def check_video(data):
         raise TestError(f'VFM -> {bytes(data[:60])!r}')
     at = data.index(b'\n') + 1
     frames = lines = bad = stray = size = 0
+    records = []                          # (compressed, lines, pixels, payload) of each good frame
     while at < end_at:
         m = VFL.match(data, at)
         if not m:                         # lost bytes: on to the next header
-            n = data.find(b'VFL ', at + 1, end_at)
-            n = end_at if n < 0 else n
+            n = min((k for k in (data.find(b'VFL ', at + 1, end_at), data.find(b'VFZ ', at + 1, end_at)) if k >= 0), default=end_at)
             stray, at = stray + n - at, n
             continue
-        records, px, crc = int(m[2]), int(m[3]), int(m[4], 16)
-        stop = m.end() + records * (8 + px)
-        if stop <= end_at and zlib.crc32(data[m.end():stop]) == crc:
-            frames, lines, size, at = frames + 1, lines + records, size + stop - at, stop
+        z, n, px, check = m[1] == b'Z', int(m[3]), int(m[4]), int(m[5], 16)
+        stop = m.end() + (int(m[6]) if z else n * (8 + px))
+        payload = data[m.end():stop]
+        if stop <= end_at and (frame_sum if z else zlib.crc32)(payload) == check:
+            frames, lines, size, at = frames + 1, lines + n, size + stop - at, stop
+            records.append((z, n, px, payload))
         else:
             bad, at = bad + 1, m.end()
     words = end.split()                   # END VFM frames blocks lost overruns lines lines_sent dropped_rate why
     return dict(frames=frames, lines=lines, bad=bad, stray=stray, bytes=size, missing=int(words[2]) - frames,
-                overruns=int(words[5]), lines_c5=int(words[7]), dropped_rate=int(words[8]), why=words[-1])
+                overruns=int(words[5]), lines_c5=int(words[7]), dropped_rate=int(words[8]), why=words[-1], records=records)
+
+
+def last_lines(records, count):
+    """(line, flags, pixels) of the last `count` lines"""
+    chosen = []
+    for r in reversed(records):
+        if count <= 0:
+            break
+        chosen.append(r)
+        count -= r[1]
+    for z, n, px, payload in reversed(chosen):
+        if z:
+            for line, flags, _, _, pixels in decode_records(payload, n, px, pure=True):
+                yield line, flags, pixels
+        else:
+            for at in range(0, len(payload), 8 + px):
+                yield payload[at] | payload[at + 1] << 8, payload[at + 2], payload[at + 8:at + 8 + px]
+
+
+def row_of(line, ntsc):
+    first1, first2, half = (22, 285, 240) if ntsc else (23, 336, 288)       # as in vfm_color_view.py
+    if first1 <= line < first1 + half:
+        return 2 * (line - first1)
+    return 2 * (line - first2) + 1 if first2 <= line < first2 + half else None
+
+
+def picture(records):
+    """(rows of 0-255, how many of them arrived); a row that did not arrive repeats the one above. None without lock."""
+    rows, ntsc = {}, False
+    for line, flags, pixels in last_lines(records, PICTURE_LINES):
+        if flags & VLOCK:
+            ntsc = bool(flags & NTSC)
+            rows[row_of(line, ntsc)] = pixels
+    rows.pop(None, None)
+    if not rows:
+        return None
+    grey = bytes(max(0, min(255, ((v + 256 if v < WRAPPED else v) - BLACK) * 255 // (WHITE - BLACK))) for v in range(256))
+    out, last = [], rows[min(rows)]
+    for k in range(480 if ntsc else 576):
+        last = rows.get(k, last)
+        out.append(last.translate(grey))
+    return out, len(rows)
+
+
+def save_png(path, rows, width):
+    px = len(rows[0])
+    columns = [x * px // width for x in range(width)]
+    raw = b''.join(b'\0' + bytes(row[c] for c in columns) for row in rows)
+
+    def chunk(kind, body):
+        return struct.pack('>I', len(body)) + kind + body + struct.pack('>I', zlib.crc32(kind + body))
+    Path(path).write_bytes(b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', width, len(rows), 8, 0, 0, 0, 0)) +
+                           chunk(b'IDAT', zlib.compress(raw)) + chunk(b'IEND', b''))
 
 
 class Host:
@@ -134,6 +200,48 @@ def diagnose(port, seconds, log=print):
     return rates
 
 
+def record_mode(h, z, px, seconds):
+    h.ask(f'VFMZ {z}')
+    h.port.reset_input_buffer()
+    h.port.write(f'VFM 2 2 {px} 0 0 1 {COMPRESSED_KBPS}\n'.encode())
+    v = check_video(h.collect(b'END VFM', seconds + 8, stop_after=seconds))
+    dstat = fields(h.ask('DSTAT?', 'DSTAT'))
+    return dict(v, dropped_cpu=int(dstat['drop_cpu']), relocks=int(dstat['relocks']), quality=h.ask('VFMZ?', 'VFMZ') if z else '')
+
+
+def compare(port, freq, seconds, out, log=print):
+    """The video of each of MODES by the USB in use; its picture goes to the folder `out`.  Returns what is wrong."""
+    h, _ = start(port, log)
+    found = []
+    for command in ('VFMSRC 2', f'FREQ {freq - LO_BELOW_MHZ}', f'GAIN MANUAL {GAIN}'):
+        h.ask(command)
+    for z, px in MODES:
+        name = f"{'compressed' if z else 'plain'} {px} px"
+        try:
+            v = record_mode(h, z, px, seconds)
+        except TestError as e:
+            found.append(f'{name}: {e}')
+            log(found[-1])
+            continue
+        rate = v['lines'] / seconds
+        log(f"{name}: {rate:.0f} lines/s ({100 * rate / ACTIVE_LINES:.0f} % of the picture), {v['bytes'] / seconds / 1e6:.2f} MB/s, "
+            f"{v['bad']} bad frames, {v['stray']} stray bytes; dropped by the C5: {v['dropped_cpu']} (CPU), {v['dropped_rate']} (rate), "
+            f"{v['overruns']} frames; relocks {v['relocks']}")
+        if v['quality']:
+            log('  ' + v['quality'])
+        found += [f'{name}: {p}' for p in frame_problems(v)]
+        pic = picture(v['records'])
+        if pic:
+            path = Path(out) / f"{'comprimido' if z else 'normal'}-{px}.png"
+            save_png(path, pic[0], PICTURE_WIDTH)
+            log(f'  picture: {path} ({pic[1]} of {len(pic[0])} rows)')
+        else:
+            log('  no picture: the C5 has no vertical lock')
+    for command in ('VFMZ 0', 'GAIN HARDWARE'):
+        h.ask(command)
+    return found
+
+
 def run(port, freq, seconds, log=print):
     h, usb = start(port, log)
     blocks = usb_alone(h, seconds)
@@ -156,6 +264,16 @@ def run(port, freq, seconds, log=print):
     return dict(usb=usb, blocks=blocks, video=video, caps=caps, transport=transport, p4=fields(after))
 
 
+def frame_problems(v):
+    out = []
+    if not v['lines_c5']:
+        out.append('no video')
+    lost, lines = v['missing'] - v['overruns'], v['lines_c5'] - v['lines']     # the C5 counts what it dropped as sent
+    if v['bad'] or v['stray'] or lost or lines < 0 or (lines >= FRAME_LINES and not v['overruns']):
+        out.append(f"video: {v['bad']} bad and {lost} missing frames, {v['stray']} stray bytes, {lines} lines missing")
+    return out
+
+
 def problems(r):
     b, v, out = r['blocks'], r['video'], []
     if b['bad'] or b['missing'] or b['why'] != 'limit':
@@ -166,11 +284,7 @@ def problems(r):
         out.append(f"USB at {b['MBps']:.2f} MB/s, below {FS_KBPS / 1000}: try another USB port of the PC")
     if not r['transport'].startswith('TRANSPORT SDIO') or 'VFM256' not in r['caps'].split():
         out.append('the C5 does not announce VFM256 over SDIO: is its firmware the one of esp32c5-wtdkp4c5-s1?')
-    if not v['lines_c5']:
-        out.append('no video')
-    lost, lines = v['missing'] - v['overruns'], v['lines_c5'] - v['lines']     # the C5 counts what it dropped as sent
-    if v['bad'] or v['stray'] or lost or lines < 0 or (lines >= FRAME_LINES and not v['overruns']):
-        out.append(f"video: {v['bad']} bad and {lost} missing frames, {v['stray']} stray bytes, {lines} lines missing")
+    out += frame_problems(v)
     if v['overruns']:
         out.append(f"the C5 dropped {v['overruns']} whole frames: its way out is slower than asked")
     if r['usb'] == 'hs' and v['dropped_cpu'] + v['dropped_rate'] > DROPPED_MAX * v['lines_c5']:
@@ -185,6 +299,7 @@ def main():
     p.add_argument('--freq', type=int, default=5843, help='MHz of the video transmitter')
     p.add_argument('--seconds', type=int, default=10, help='of each of the two measurements')
     p.add_argument('--diagnose', action='store_true', help='only the USB, sent and read in two ways each')
+    p.add_argument('--compressed', action='store_true', help='compare the plain and the compressed video')
     p.add_argument('--out', help='also write the results to this file')
     a = p.parse_args()
     import serial                          # pyserial, part of the ESP-IDF environment
@@ -200,7 +315,13 @@ def main():
         if hasattr(port, 'set_buffer_size'):
             port.set_buffer_size(rx_size=1 << 20)
         try:
-            found = diagnose(port, a.seconds, log) and [] if a.diagnose else problems(run(port, a.freq, a.seconds, log))
+            if a.compressed:
+                found = compare(port, a.freq, a.seconds, Path(a.out).parent if a.out else Path('.'), log)
+            elif a.diagnose:
+                diagnose(port, a.seconds, log)
+                found = []
+            else:
+                found = problems(run(port, a.freq, a.seconds, log))
         except TestError as e:
             found = [str(e)]
     log('RESULT ' + ('; '.join(found) or 'OK'))

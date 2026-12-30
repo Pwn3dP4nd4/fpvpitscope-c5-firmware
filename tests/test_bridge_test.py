@@ -2,13 +2,14 @@
 from pathlib import Path
 import struct
 import sys
+import tempfile
 import unittest
 import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
 import bridge_test as bt
-from test_sdio_link_check import vfl
+from test_sdio_link_check import vfl, word_sum
 
 VFM_START = b'OK VFM 20000000 2 256 0 0 0 0 8192\n'
 DSTAT = b'DSTAT vfm blocks 1 lines 80 relocks 0 drop_rate 0 drop_cpu 0\n'
@@ -58,6 +59,71 @@ class Checks(unittest.TestCase):
             bt.check_video(VFM_START + vfl(0))
 
 
+def vfz(seq, first, nlines=24, px=16, level=213, field=0):
+    """Compressed frame of flat lines (q 1, k 0: a zero bit per pixel), vertical lock, PAL."""
+    record = bytes([1, 0, level]) + bytes((px + 6) // 8)
+    payload = b''.join(struct.pack('<HBBHB', first + k, 9, field, 0, len(record)) + record for k in range(nlines))
+    return f'VFZ {seq} 123 {nlines} {px} 0 {word_sum(payload):08x} -2100 350 3 {len(payload)}\n'.encode() + payload
+
+
+class Compressed(unittest.TestCase):
+    def test_compressed_video(self):
+        data = video([vfz(k, 23 + 24 * k) for k in range(9)])
+        r = bt.check_video(data)
+        self.assertEqual((r['frames'], r['lines'], r['bad'], r['missing'], r['stray']), (9, 216, 0, 0, 0))
+
+    def test_a_damaged_compressed_frame(self):
+        f = [bytearray(vfz(k, 23 + 24 * k)) for k in range(9)]
+        f[2][-5] ^= 1
+        r = bt.check_video(video(f))
+        self.assertEqual((r['frames'], r['bad']), (8, 1))
+
+    def test_picture_has_each_line_in_its_row_and_black_and_white(self):
+        records = bt.check_video(video([vfz(0, 23, level=213), vfz(1, 336, level=64)]))['records']
+        rows, seen = bt.picture(records)
+        self.assertEqual((len(rows), seen), (576, 48))
+        self.assertEqual((set(rows[0]), set(rows[1])), ({255}, {0}))
+
+    def test_picture_fills_a_missing_row_from_the_one_above(self):
+        rows, seen = bt.picture(bt.check_video(video([vfz(0, 23, nlines=1), vfz(1, 336, nlines=1, level=64)]))['records'])
+        self.assertEqual((seen, set(rows[0]), set(rows[575])), (2, {255}, {0}))
+
+    def test_no_locked_lines_no_picture(self):
+        self.assertIsNone(bt.picture([]))
+
+    def test_png(self):
+        with tempfile.TemporaryDirectory() as d:
+            bt.save_png(Path(d) / 'a.png', [bytes([0, 255])] * 3, 4)
+            data = (Path(d) / 'a.png').read_bytes()
+        self.assertEqual(struct.unpack('>II', data[16:24]), (4, 3))
+        n, = struct.unpack('>I', data[33:37])
+        self.assertEqual(zlib.decompress(data[41:41 + n]), b'\0\0\0\xff\xff' * 3)
+
+    def test_modes_use_the_tuning_of_the_app_and_leave_the_c5_as_it_was(self):
+        port = FakeBridge(b'jtag')
+        with tempfile.TemporaryDirectory() as d:
+            found = bt.compare(port, 5843, 0.05, Path(d), log=lambda s: None)
+            self.assertEqual(len(list(Path(d).glob('*.png'))), 0)          # the fake lines have no vertical lock
+        self.assertEqual(found, [])
+        self.assertIn('FREQ 5841', port.asked)
+        self.assertIn('GAIN MANUAL 60', port.asked)
+        self.assertEqual([c for c in port.asked if c.startswith(('VFM ', 'VFMZ '))],
+                         ['VFMZ 0', 'VFM 2 2 256 0 0 1 850', 'VFMZ 1', 'VFM 2 2 256 0 0 1 850', 'VFMZ 1', 'VFM 2 2 192 0 0 1 850',
+                          'VFMZ 1', 'VFM 2 2 128 0 0 1 850', 'VFMZ 0'])
+        self.assertEqual(port.asked[-1], 'GAIN HARDWARE')
+
+    def test_a_mode_that_does_not_start_does_not_stop_the_others(self):
+        port = FakeBridge(b'jtag')
+        answer = port.answer
+        port.answer = lambda line: b'ERR vfm_memory 9000\n' if line == 'VFM 2 2 192 0 0 1 850' else answer(line)
+        with tempfile.TemporaryDirectory() as d:
+            found = bt.compare(port, 5843, 0.05, Path(d), log=lambda s: None)
+        self.assertEqual(len(found), 1)
+        self.assertIn('compressed 192 px', found[0])
+        self.assertIn('vfm_memory', found[0])
+        self.assertIn('VFM 2 2 128 0 0 1 850', port.asked)
+
+
 class FakeBridge:
     """The answers of the P4 and the C5 to each line."""
     def __init__(self, usb=b'hs'):
@@ -76,7 +142,7 @@ class FakeBridge:
         if line.startswith('VFM '):
             return VFM_START + b''.join(vfl(k) for k in range(50))
         return {'STOP': b'END VFM 50 100 0 0 1200 1200 0 stop\n', 'CAPS': b'CAPS SPEC VFM256\n', 'DSTAT?': DSTAT,
-                'TRANSPORT?': b'TRANSPORT SDIO 0\n', 'INFO': b'C5SDR 6 burst 16380\n'}.get(line, b'OK\n')
+                'TRANSPORT?': b'TRANSPORT SDIO 0\n', 'VFMZ?': b'VFMZ 1 lines 9 bytes_per_line 60.0 q_mean 7.00 retry 0 table_clears 1\n', 'INFO': b'C5SDR 6 burst 16380\n'}.get(line, b'OK\n')
 
     @property
     def in_waiting(self):

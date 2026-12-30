@@ -2,13 +2,14 @@
 # Copyright (C) 2026 pitscope-c5 contributors
 #
 # Prueba del puente USB de la WTDKP4C5-S1 con una sola orden (ver docs/p4-bridge.md):
-#   powershell -ExecutionPolicy Bypass -File tools\bridge_test.ps1 [-Flash] [-Freq 5843] [-Diagnose] [-DryRun]
+#   powershell -ExecutionPolicy Bypass -File tools\bridge_test.ps1 [-Flash] [-Freq 5843] [-Diagnose | -Compressed] [-DryRun]
 # Busca los puertos, graba los dos chips si se pide -Flash y mide el USB y el video. Todo queda en medidas\<fecha>.
 param(
     [int]$Freq = 5843,          # MHz del VTX (5843 = R6)
     [int]$Seconds = 10,         # de cada una de las dos medidas
     [switch]$Flash,             # graba antes los firmwares compilados
     [switch]$Diagnose,          # solo el USB, mandado y leido de dos maneras: que lo frena
+    [switch]$Compressed,        # video normal y comprimido, con una imagen de cada uno
     [switch]$DryRun,            # solo ensena lo que haria
     [string]$C5, [string]$P4,   # puertos para grabar, si no se encuentran solos
     [string]$Port,              # puerto USB por el que medir, si no se encuentra solo
@@ -39,6 +40,7 @@ $out = Join-Path $repo ('medidas\' + (Get-Date -Format 'yyyy-MM-dd_HHmmss') + '-
 if (-not $DryRun) { New-Item -ItemType Directory -Force $out | Out-Null }
 $run = @('tools\bridge_test.py', '--port', $Port, '--freq', "$Freq", '--seconds', "$Seconds", '--out', "$out\puente.txt")
 if ($Diagnose) { $run += '--diagnose' }
+if ($Compressed) { $run += '--compressed' }
 $code = Invoke-Python $repo $run
 if (-not $DryRun -and -not (Test-Path "$out\puente.txt")) { throw 'La medida no ha llegado al final: mira el error de arriba.' }
 if ($code) { Write-Host "`nAlgo no pasa: mira la linea RESULT. Resultados en $out" -ForegroundColor Yellow }
