@@ -155,6 +155,17 @@ class Sweep(unittest.TestCase):
         self.assertEqual(sp.problems(row('s')), [])
         self.assertTrue(sp.problems(row('s', lines=77000)))
 
+    def test_reads_the_p4_during_the_run(self):
+        """It prints a line per second: unread, they fill the buffer of the port and the P4 cannot answer."""
+        said = []
+        p4 = lambda line: ['OK ZERO', 'SDIO t_ms 5000 MBps 4.210'] if line == 'ZERO' else p4_answers(line)
+        for mode in 'bs':
+            said.clear()
+            bench = sp.Bench(sp.Chip('C5', FakePort(c5_answers), 0.05), sp.Chip('P4', FakePort(p4), 0.05, raw=said.append),
+                             seconds=0.01, freq=5800, phase=None)
+            bench.measure(mode, 40000, 2048, 8)
+            self.assertIn('P4 < SDIO t_ms 5000 MBps 4.210', said)
+
     def test_waits_for_a_p4_that_restarts_when_its_port_opens(self):
         asked = []
         def p4(line):

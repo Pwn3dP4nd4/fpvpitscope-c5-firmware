@@ -126,6 +126,15 @@ class Chip:
         return self.wait(prefixes or ('OK',), timeout, command)
 
 
+    def listen(self, seconds):
+        """Reads (and logs) for a while: what nobody reads fills the buffer of the port, and the chip cannot answer."""
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            line = self.port.readline().decode('ascii', 'replace').strip()
+            if line:
+                self.raw(f'{self.name} < {line}')
+
+
 class Bench:
     def __init__(self, c5, p4, seconds, freq, phase, setup=()):
         self.c5, self.p4, self.seconds, self.freq, self.phase, self.setup = c5, p4, seconds, freq, phase, setup
@@ -153,11 +162,14 @@ class Bench:
         if mode in VIDEO_MODES:
             self.c5.ask(f'SDIOVFM {VIDEO_MODES[mode]}')
             self.c5.ask('VFM 2 2 256 0 0 0 0', 'OK VFM', timeout=self.c5.timeout + 3)    # all lines, no rate limit, no colour
-            time.sleep(self.seconds)
+            self.p4.listen(self.seconds)
             end = self.c5.ask('STOP', 'END VFM', timeout=self.c5.timeout + 5)
             self.c5.ask('SDIOVFM 0')
         else:
-            end = self.c5.ask(f'SDIORUN {self.seconds} {int(mode == "b")}', 'END SDIORUN', timeout=self.c5.timeout + self.seconds + 5)
+            run = f'SDIORUN {self.seconds} {int(mode == "b")}'
+            self.c5.ask(run, 'OK SDIORUN')
+            self.p4.listen(self.seconds)
+            end = self.c5.wait(('END SDIORUN',), self.c5.timeout + 5, run)
         time.sleep(0.2)                    # the P4 checks what it still has
         stat = self.p4.ask('STAT?', 'STAT')
         pstat = self.c5.ask('PSTAT?', 'PSTAT') if mode != 'a' else ''

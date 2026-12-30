@@ -2,11 +2,12 @@
 # Copyright (C) 2026 pitscope-c5 contributors
 #
 # Prueba completa del SDIO C5 -> P4 con una sola orden (ver docs/sdio-speed-test.md):
-#   powershell -ExecutionPolicy Bypass -File tools\sdio_test.ps1 [-Flash] [-Freq 5843] [-DryRun]
+#   powershell -ExecutionPolicy Bypass -File tools\sdio_test.ps1 [-Flash] [-Freq 5843] [-Solo larga] [-DryRun]
 # Busca los dos puertos, graba los dos chips si se pide -Flash y hace las medidas seguidas. Todo queda en medidas\<fecha>.
 param(
     [int]$Freq = 5843,          # MHz del VTX (5843 = R6)
     [switch]$Flash,             # graba antes los firmwares de prueba compilados
+    [ValidateSet('alternada', 'larga')][string]$Solo,   # solo una de las dos medidas
     [switch]$DryRun,            # solo ensena lo que haria
     [string]$C5, [string]$P4,   # puertos, si no se encuentran solos
     [string]$Python = 'G:\DRONE\esp-idf\.espressif\python_env\idf6.2_py3.12_env\Scripts\python.exe',
@@ -52,6 +53,7 @@ $runs = @(
     @{ name = 'larga';     about = 'con envio, 30 segundos seguidos'; arguments = @('--modes', 's', '--buffers', '4', '--seconds', '30') }
 )
 foreach ($run in $runs) {
+    if ($Solo -and $run.name -ne $Solo) { continue }
     Write-Host "`n== $($run.name): $($run.about)" -ForegroundColor Cyan
     # salida 1: alguna medida no pasa; se sigue con la siguiente
     [void](Invoke-Python $repo (@('tools\sdio_speed.py', '--c5', $C5, '--p4', $P4, '--clocks', '40000', '--blocks', '2048', '--freq', "$Freq",
