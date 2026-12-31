@@ -19,12 +19,16 @@ static void pr_drain(void) {
     while (sdio_link_pending() && esp_timer_get_time() < lim) sdio_link_poll();
 }
 
-/* As many buffers as the memory gives: they cover the pauses of the P4 (16: 3.2 ms) */
-static bool pr_buffers(void) {
-    static const uint8_t tries[] = { 16, 12, 8, 6 };
+/* The capture with as many buffers as the memory gives: they cover the pauses of the P4 (16: 3.2 ms, some were lost) */
+static esp_err_t pr_start(pe_t *e) {
+    static const uint8_t tries[] = { 24, 20, 16, 12, 8, 6 };
+    esp_err_t err = ESP_ERR_NO_MEM;
     pr_drain();
-    for (unsigned k = 0; k < sizeof(tries); k++) if (sdio_link_config(PHASE_HDR + PHASE_CODES, tries[k])) return true;
-    return false;
+    pc_level_robust = true;
+    for (unsigned k = 0; k < sizeof(tries) && err == ESP_ERR_NO_MEM; k++)
+        if (sdio_link_config(PHASE_HDR + PHASE_CODES, tries[k])) err = pe_start(e);
+    pc_level_robust = false;
+    return err;
 }
 
 static bool pr_send(pe_t *e, const uint8_t *x, const uint8_t *tab, uint32_t seq) {
@@ -43,12 +47,13 @@ static void pr_run(void) {
     dm_release();
     static pe_t e; char h[128];
     uint8_t *tab = dm_fast_alloc(256);
-    if (!tab || !pr_buffers()) { free(tab); (void)burst_serial_sdio_buffers(); reply("ERR vfmraw_memory\n"); return; }
+    const esp_err_t err = tab ? pr_start(&e) : ESP_ERR_NO_MEM;
+    if (err) {
+        free(tab); (void)burst_serial_sdio_buffers();
+        reply(err == ESP_ERR_NO_MEM ? "ERR vfmraw_memory\n" : "ERR vfmraw_parlio\n");
+        return;
+    }
     memcpy(tab, vf_ptab, 256);
-    pc_level_robust = true;
-    const esp_err_t err = pe_start(&e);
-    pc_level_robust = false;
-    if (err) { free(tab); (void)burst_serial_sdio_buffers(); reply("ERR vfmraw_parlio\n"); return; }
     snprintf(h, sizeof(h), "OK VFMRAW %u %u %u\n", PHASE_CODES, sdio_link_slots(), e.lsb);
     reply(h);
     sdio_link_flush();                            /* from here on the packets are written in place */
