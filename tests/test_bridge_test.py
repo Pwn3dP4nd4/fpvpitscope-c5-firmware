@@ -4,6 +4,7 @@ import struct
 import sys
 import tempfile
 import unittest
+from unittest import mock
 import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -177,6 +178,63 @@ class Jpeg(unittest.TestCase):
         port.answer = lambda line: b'ERR p4_command\n' if line.startswith('P4JPEG') else answer(line)
         with self.assertRaisesRegex(bt.TestError, '-Flash'):
             self.run_it(port)
+
+
+def vfj640(seq, data=b'\xff\xd8 in colour \xff\xd9'):
+    return f'VFJ {seq} 5000 240 640 0 {zlib.crc32(data):08x} 60 {seq} {12 + 2 * (seq % 2)} -2100 350 {len(data)}\n'.encode() + data
+
+
+class Raw(unittest.TestCase):
+    def bridge(self, lost=0, right='102'):
+        port = FakeBridge(b'jtag')
+        answer = port.answer
+
+        def reply(line):
+            if line == 'CAPS':
+                return b'CAPS SPEC VFM256 VFMRAW\n'
+            if line.startswith('P4BARS'):
+                return vfj640(0, line.split()[1].encode()) + b'\nOK\n'
+            if line == 'VFMRAW':
+                port.raw = True
+                return b'OK VFMRAW 2048 16 4\n' + b''.join(map(vfj640, range(8)))
+            if line == 'STOP' and getattr(port, 'raw', False):
+                port.raw = False
+                return b'END VFMRAW 90 90 0 0 0 stop\n'
+            if line == 'P4RAW?':
+                return f'P4RAW packets 90 lost {lost} full 0 lines 900\n'.encode()
+            if line == 'PSTAT?':
+                return b'PSTAT blocks 90 cpb 4.10\n'
+            if line.startswith('VFM '):
+                return VFM_START + b''.join(map(vfj, range(9)))
+            return answer(line)
+        port.answer = reply
+        self.enterContext(mock.patch.object(bt, 'bars_error', lambda jpeg: 3 if jpeg == right.encode() else 200))
+        self.enterContext(mock.patch.object(bt.shutil, 'which', lambda name: 'ffmpeg'))
+        self.enterContext(mock.patch.object(bt.time, 'sleep', lambda s: None))
+        self.enterContext(mock.patch.object(bt.subprocess, 'run', lambda *a, **k: mock.Mock(returncode=0)))
+        return port
+
+    def run_it(self, port):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        return bt.run_raw(port, 5843, 0.05, Path(self.temp.name), log=lambda s: None)
+
+    def test_finds_the_order_of_the_colours_and_records_both_modes_and_the_old_one(self):
+        port = self.bridge()
+        self.assertEqual(self.run_it(port), [])
+        self.assertEqual([c for c in port.asked if c.startswith(('P4BARS', 'P4RAW ', 'VFM', 'P4JPEG'))],
+                         ['P4BARS 013', 'P4BARS 031', 'P4BARS 102', 'P4RAW 850 60 102', 'VFMRAW', 'P4RAW 850 5 102', 'VFMRAW', 'P4RAW 0 0 102',
+                          'VFMSRC 2', 'VFMZ 0', 'P4JPEG 850', 'VFM 2 2 256 0 0 1 0', 'P4JPEG 0'])
+        self.assertEqual({p.name for p in Path(self.temp.name).glob('*.mjpeg')}, {'640-detalle.mjpeg', '640-fluido.mjpeg', 'jpeg-256.mjpeg'})
+
+    def test_lost_packets_are_told(self):
+        found = self.run_it(self.bridge(lost=4))
+        self.assertEqual(len(found), 2)
+        self.assertIn('4 packets lost', found[0])
+
+    def test_an_old_c5_says_to_flash(self):
+        with self.assertRaisesRegex(bt.TestError, '-Flash'):
+            self.run_it(FakeBridge(b'jtag'))
 
 
 class FakeBridge:

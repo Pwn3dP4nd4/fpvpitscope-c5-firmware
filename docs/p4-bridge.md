@@ -63,6 +63,43 @@ Para grabar los dos chips y probarlo (con ffmpeg instalado deja también un MP4 
 powershell -ExecutionPolicy Bypass -File G:\DRONE\pitscope-c5-firmware\tools\bridge_test.ps1 -Flash -Jpeg -Freq 5843
 ```
 
+## Vídeo decodificado en el P4 (`P4RAW` y `VFMRAW`)
+
+**Sin probar en la placa.** Probado solo en el PC con vídeo simulado (`tests/test_p4_video.py`). El C5 no hace líneas: manda la
+fase de la señal cada 0,1 µs (un byte, 10,1 MB/s por SDIO) y el P4 decodifica PAL o NTSC **en color, a 640 px y con todas las
+líneas**. Un campo sale en JPEG de 640 x 240 (NTSC) o 640 x 288 (PAL). Graba los dos chips y hace la prueba entera:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File G:\DRONE\pitscope-c5-firmware\tools\bridge_test.ps1 -Flash -Raw -Freq 5843
+```
+
+Deja en `medidas\<fecha>-puente` un PNG y un MP4 de cada modo:
+
+- `640-detalle`: calidad JPEG de 60 o más. Lo que no cabe por el Full Speed se quita en imágenes por segundo.
+- `640-fluido`: todos los campos que se puedan, con la calidad que quepa.
+- `jpeg-256`: lo de `-Jpeg`, para comparar.
+
+Antes comprime unas barras de color conocidas para averiguar en qué orden toma los colores el codificador del P4
+(`barras-*.jpg`). Qué mirar en los números:
+
+- `lost`, `full` y `overruns`: a cero. `lost`, paquetes perdidos entre los chips; `full`, los que el decodificador no pudo tomar;
+  `overruns`, capturas que el C5 no pudo atender.
+- `cpb` del C5: ciclos por muestra, de los 6 que hay. Por encima de unos 5,5 no hay margen.
+- `decoder_busy`: % del tiempo que el decodificador tiene trabajo (incluye las pausas por las otras tareas de su núcleo).
+- `passed`: campos que no se dibujaron porque no cabían por el USB o no daba tiempo.
+
+| Orden | Quién | Qué hace |
+|---|---|---|
+| `P4RAW <kB/s> <calidad mínima> [<yuv>]` | P4 | Activa el decodificador; `P4RAW 0 0` lo quita. `yuv`: sitio de Y, U y V en la imagen (`013`) |
+| `P4BARS <yuv>` | P4 | Un campo con las barras |
+| `P4RAW?` | P4 | Contadores de la última vez |
+| `VFMRAW` | C5 | Manda los paquetes (`main/common/phase_proto.h`) hasta que llegue cualquier línea. Solo por SDIO |
+
+Los campos salen como `VFJ`, con 8 más en el estado: en color, con el negro en 0 y el blanco en 255. Usa la PSRAM del módulo.
+La idea de los códigos de 8 bits a 10 MS/s es del modo «m2» de los experimentos de ESPsoup con el P4; el código es propio.
+
+## Resultados
+
 `-DryRun` solo enseña lo que haría. No graba si faltan las copias de fábrica. Los resultados quedan en `medidas\<fecha>-puente`.
 La última línea es `RESULT OK` o lo que no pasa:
 
@@ -103,7 +140,7 @@ Si la carpeta es de antes de un cambio en `sdkconfig.defaults*`, borrar su `sdkc
 ## Cómo funciona
 
 - **C5** (`esp32c5-wtdkp4c5-s1`): el SDIO es un puerto más, junto a la UART0. Por él, `TRANSPORT?` contesta `TRANSPORT SDIO 0`
-  y `CAPS` añade `VFM256`. Las tramas de vídeo salen como `VFS`: igual que `VFL`, pero con la suma de palabras de `VFMZ` en
+  y `CAPS` añade `VFM256` y `VFMRAW`. Las tramas de vídeo salen como `VFS`: igual que `VFL`, pero con la suma de palabras de `VFMZ` en
   lugar del CRC-32. Con el CRC-32 la CPU del C5 no llega y tira un 3 % de las líneas.
 - **P4** (`p4/main/bridge.c`): comprueba la suma, calcula el CRC-32 y manda `VFL`. Una trama dañada sale con el CRC mal a
   propósito, para que el PC la descarte.
