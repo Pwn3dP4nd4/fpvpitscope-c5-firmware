@@ -44,6 +44,11 @@ static void fill_missing(picture_t *p, unsigned rows) {
     }
 }
 
+int picture_header(char h[BR_HDR_MAX], const picture_header_t *f, uint32_t crc, uint32_t bytes) {
+    return snprintf(h, BR_HDR_MAX, "VFJ %" PRIu32 " %" PRId64 " %u %u %u %08" PRIx32 " %u %u %u %d %d %" PRIu32 "\n", f->seq, f->t_us, f->rows, f->px,
+                    f->missing, crc, f->quality, f->field, f->state, f->tip, f->blank, bytes);
+}
+
 static void send_field(picture_t *p) {
     const unsigned rows = rows_of(p), quality = p->quality;
     const uint32_t target = p->bytes_per_s / (p->ntsc ? 60 : 50), seq = p->seq++;
@@ -54,8 +59,9 @@ static void send_field(picture_t *p) {
     if (!n) p->failed++;                                       /* it may not have fitted */
     p->quality = picture_quality(quality, n ? (uint32_t)n : 2 * target, target);
     if (n) {
-        const int k = snprintf(h, sizeof(h), "VFJ %" PRIu32 " %" PRId64 " %u %u %u %08" PRIx32 " %u %u %u %d %d %u\n", seq, p->t_us, rows, p->px,
-                               rows - p->got, p->crc_fn(0, data, (uint32_t)n), quality, p->field, p->second * 2u + p->ntsc * 4u, p->tip, p->blank, (unsigned)n);
+        const picture_header_t f = { .seq = seq, .t_us = p->t_us, .rows = rows, .px = p->px, .missing = rows - p->got, .quality = quality, .field = p->field,
+                                     .state = p->second * 2u + p->ntsc * 4u, .tip = p->tip, .blank = p->blank };
+        const int k = picture_header(h, &f, p->crc_fn(0, data, (uint32_t)n), (uint32_t)n);
         p->out(p->ctx, (const uint8_t *)h, (size_t)k);
         p->out(p->ctx, data, n);
     }

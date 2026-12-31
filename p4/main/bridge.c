@@ -18,9 +18,9 @@ static void release_header(br_c5_t *b) {
     b->hn = 0;
 }
 
-/* Can the first b->hn bytes of the line still be "VFS ", "VFL ", "VFC " or "VFZ "? */
+/* Can the first b->hn bytes of the line still be "VFS ", "VFL ", "VFC ", "VFZ " or PHASE_MAGIC? */
 static bool may_be_frame(const br_c5_t *b) {
-    static const char *const want[4] = { "V", "F", "SLCZ", " " };
+    const char *const want[4] = { "V", "F", "SLCZP", b->hdr[2] == 'P' ? "1" : " " };
     for (unsigned k = 0; k < b->hn && k < 4; k++) if (!b->hdr[k] || !strchr(want[k], b->hdr[k])) return false;
     return true;
 }
@@ -55,8 +55,26 @@ static void send_lines(br_c5_t *b) {
     if (b->pn) b->out(b->ctx, b->payload, b->pn);
 }
 
+/* The binary header of a packet of phases, not a line of text */
+static void phase_header(br_c5_t *b) {
+    if (b->hn < PHASE_HDR) return;
+    memcpy(&b->phase, b->hdr, PHASE_HDR);
+    b->hn = 0;
+    const uint32_t n = b->phase.count_lsb & 0xffffu;
+    if (!n || n > PHASE_CODES || (n & 3)) { b->bad++; return; }
+    b->state = BR_PHASE; b->left = n; b->pn = 0;
+}
+
+static void end_phases(br_c5_t *b) {
+    const bool good = b->phase.check == phase_check(&b->phase, phase_sum((const uint32_t *)b->payload, b->pn / 4));
+    b->frames++; b->bad += !good;
+    b->state = BR_LINE;
+    if (good && b->phases) b->phases(b->ctx, &b->phase, b->payload);
+}
+
 static void header_byte(br_c5_t *b, uint8_t c) {
     b->hdr[b->hn++] = c;
+    if (b->hn >= 4 && b->hdr[2] == 'P' && may_be_frame(b)) { phase_header(b); return; }
     if (!may_be_frame(b) || (c != '\n' && b->hn == BR_HDR_MAX)) {
         release_header(b);
         b->state = c == '\n' ? BR_LINE : BR_TEXT;
@@ -94,10 +112,13 @@ void br_c5_feed(br_c5_t *b, const uint8_t *p, size_t n) {
             if (!(b->left -= (uint32_t)k)) b->state = BR_LINE;
             break;
         case BR_VFS:
+        case BR_PHASE:
             if (k > b->left) k = b->left;
             memcpy(b->payload + b->pn, p, k);
             b->pn += (uint32_t)k;
-            if (!(b->left -= (uint32_t)k)) send_lines(b);
+            if (b->left -= (uint32_t)k) break;
+            if (b->state == BR_VFS) send_lines(b);
+            else end_phases(b);
             break;
         }
         p += k; n -= k;
@@ -106,6 +127,7 @@ void br_c5_feed(br_c5_t *b, const uint8_t *p, size_t n) {
 
 void br_c5_idle(br_c5_t *b) {
     if (b->state == BR_TEXT || (b->state == BR_LINE && !b->hn)) return;
+    if (b->state == BR_PHASE || (b->hn >= 4 && b->hdr[2] == 'P')) b->hn = 0;      /* half a packet is of no use to the host */
     release_header(b);
     if (b->state == BR_VFS && b->pn) b->out(b->ctx, b->payload, b->pn);
     b->state = BR_LINE;

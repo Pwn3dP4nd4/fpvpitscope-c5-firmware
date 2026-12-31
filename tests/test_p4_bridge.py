@@ -1,13 +1,15 @@
 """The bytes that cross the ESP32-P4 bridge (p4/main/bridge.c), in both directions."""
 from pathlib import Path
 import random
+import re
 import shutil
+import struct
 import subprocess
 import tempfile
 import unittest
 import zlib
 
-from test_sdio_link_check import vfl, vfs
+from test_sdio_link_check import vfl, vfs, word_sum
 
 ROOT = Path(__file__).resolve().parents[1]
 CHUNKS = (1, 7, 512, 32768)
@@ -19,7 +21,7 @@ class Bridge(unittest.TestCase):
     def setUpClass(cls):
         cls.temp = tempfile.TemporaryDirectory()
         cls.exe = str(Path(cls.temp.name) / 'bridge')
-        subprocess.run(['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-I' + str(ROOT / 'p4/main'),
+        subprocess.run(['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-I' + str(ROOT / 'p4/main'), '-I' + str(ROOT / 'main/common'),
                         str(ROOT / 'tests/bridge_host.c'), str(ROOT / 'p4/main/bridge.c'), '-o', cls.exe], check=True)
 
     @classmethod
@@ -91,6 +93,41 @@ class Bridge(unittest.TestCase):
     def test_no_reply_of_the_bridge_inside_a_frame(self):
         self.to_host(vfl(0)[:200], vfl(0)[:200], between=0)
         self.to_host(b'OK V', b'OK V', between=0)
+
+    # ---- the video almost as received (VFMRAW)
+    @staticmethod
+    def phases(seq, codes=2048, damage=False):
+        """A packet of phase_proto.h; its header has a line end and zeros in it"""
+        payload = bytes((seq * 7 + k * 13) & 255 for k in range(codes))
+        words = struct.unpack(f'<{codes // 4}I', payload)
+        head = (0x31504656, seq, seq * 2048, codes | 4 << 16)
+        check = ~(head[0] ^ seq << 1 ^ head[2] ^ head[3] ^ word_sum(b''.join(struct.pack('<I', w) for w in words))) & 0xffffffff
+        if damage:
+            payload = payload[:-1] + bytes([payload[-1] ^ 1])
+        return struct.pack('<5I', *head, check) + payload
+
+    def test_phases_stay_in_the_p4(self):
+        start, end = b'OK VFMRAW 2048 16 4\n', b'END VFMRAW 12 12 0 0 0 stop\n'
+        stream = start + b''.join(self.phases(k) for k in range(12)) + end
+        want = ''.join(f'<{k} {k * 2048} 2048 {k * 7 & 255} {k * 7 + 2047 * 13 & 255}>' for k in range(12))
+        for chunk in CHUNKS:
+            with self.subTest(chunk=chunk):
+                self.assertEqual(self.run_bridge('phases', stream, chunk), (start + end, want + '12 0 1'))
+
+    def test_damaged_phases_are_dropped_and_counted(self):
+        out, told = self.run_bridge('phases', self.phases(0) + self.phases(1, damage=True) + self.phases(2, 64), 512)
+        self.assertEqual(out, b'')
+        self.assertEqual(re.findall(r'<(\d+) ', told), ['0', '2'])
+        self.assertTrue(told.endswith('3 1 1'))
+
+    def test_nobody_asked_for_phases(self):
+        self.to_host(self.phases(0) + b'OK\n', b'OK\n', frames=1)
+
+    def test_half_a_packet_does_not_reach_the_host(self):
+        for n in (2, 3):
+            self.to_host(self.phases(0)[:n], b'VFP'[:n], mode='c5idle')
+        for n in (4, 11, 20, 300):
+            self.to_host(self.phases(0)[:n], b'', mode='c5idle')
 
     # ---- host -> C5
     def test_commands_pass(self):

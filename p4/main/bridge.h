@@ -5,11 +5,13 @@
  *
  * C5 -> host: everything passes unchanged except the frames VFS, video lines that the C5 sends to the P4 with a cheap
  * word sum.  They are checked and leave as VFL with the CRC-32 the hosts expect (docs/espsoup-c5.md).
+ * The packets of VFMRAW (phase_proto.h) never reach the host: they go to br_c5_t.phases.
  * Host -> C5: everything passes unchanged except lines that start with "P4", which are commands of the bridge. */
 #pragma once
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "phase_proto.h"
 #include "word_sum.h"
 
 typedef uint32_t (*br_crc_t)(uint32_t crc, const uint8_t *p, uint32_t n);   /* esp_rom_crc32_le / zlib crc32 */
@@ -27,13 +29,15 @@ typedef struct { uint32_t seq; int64_t t_us; unsigned px, records; int tip, blan
 typedef struct {
     br_crc_t crc_fn; br_out_t out; void *ctx;
     bool (*lines)(void *ctx, const br_lines_t *l);     /* NULL, or takes the lines instead of the host; false: not these */
+    void (*phases)(void *ctx, const phase_hdr_t *h, const uint8_t *codes);        /* good packets; NULL: dropped */
     br_lines_t frame;                     /* of the last header */
-    uint32_t frames, bad;                 /* VFS frames converted; of them, with a wrong sum (sent with a wrong CRC) */
-    enum { BR_LINE, BR_TEXT, BR_BINARY, BR_VFS } state;   /* line start, rest of a line, payload to pass, payload to check */
+    uint32_t frames, bad;                 /* VFS frames and VFMRAW packets; of them, with a wrong sum (the lines are sent with a wrong CRC) */
+    enum { BR_LINE, BR_TEXT, BR_BINARY, BR_VFS, BR_PHASE } state;   /* line start, rest of a line, payload to pass, payloads to check */
     uint8_t hdr[BR_HDR_MAX]; unsigned hn; /* start of a line; of a VFS frame it has not been sent yet */
     uint32_t left, want, pn;
     int sum_at;                           /* where the 8 digits of the sum are in hdr */
-    uint8_t payload[BR_PAYLOAD_MAX];
+    phase_hdr_t phase;
+    uint8_t payload[BR_PAYLOAD_MAX] __attribute__((aligned(4)));
 } br_c5_t;
 
 void br_c5_init(br_c5_t *b, br_crc_t crc_fn, br_out_t out, void *ctx);

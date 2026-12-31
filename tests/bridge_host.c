@@ -1,5 +1,5 @@
 /* Runs p4/main/bridge.c on stdin, in pieces of argv[2] bytes.
- * "c5": prints what goes to the host; "c5idle": with a pause at the end; "host": prints what goes to the C5, and each
+ * "c5": prints what goes to the host; "c5idle": with a pause at the end; "phases": and the packets of VFMRAW on stderr; "host": prints what goes to the C5, and each
  * bridge command as "[line]" on stderr. */
 #include <stdio.h>
 #include <stdlib.h>
@@ -17,6 +17,8 @@ static uint32_t crc32_le(uint32_t c, const uint8_t *p, uint32_t n) {
 static void out(void *ctx, const uint8_t *p, size_t n) { (void)ctx; fwrite(p, 1, n, stdout); }
 static void command(void *ctx, const char *line) { (void)ctx; fprintf(stderr, "[%s]", line); }
 
+static void phases(void *ctx, const phase_hdr_t *h, const uint8_t *codes) { (void)ctx; fprintf(stderr, "<%u %u %u %u %u>", (unsigned)h->seq, (unsigned)h->index, (unsigned)(h->count_lsb & 0xffff), codes[0], codes[(h->count_lsb & 0xffff) - 1]); }
+
 int main(int argc, char **argv) {
 #ifdef _WIN32
     _setmode(_fileno(stdin), _O_BINARY); _setmode(_fileno(stdout), _O_BINARY);
@@ -24,6 +26,7 @@ int main(int argc, char **argv) {
     if (argc < 3) return 2;
     static br_c5_t c5; static br_host_t host;
     br_c5_init(&c5, crc32_le, out, NULL);
+    if (!strcmp(argv[1], "phases")) c5.phases = phases;
     br_host_init(&host, out, command, NULL);
     const size_t chunk = (size_t)atoi(argv[2]); size_t n;
     uint8_t *b = malloc(chunk);
