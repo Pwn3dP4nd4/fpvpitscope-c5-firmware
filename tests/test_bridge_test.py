@@ -320,6 +320,10 @@ class H264(RawBridge, unittest.TestCase):
         self.assertEqual(self.run_it(port), [])
         self.assertEqual(self.modes(port), ['P4H264 220 44 102', 'P4RAW 220 5 102', 'P4RAW 0 0 102'])
 
+    def test_how_long_the_picture_stops(self):
+        self.assertEqual(bt.pauses([0, 16000, 50000, 200000, 216000]), (150, 1))
+        self.assertEqual(bt.pauses([]), (0, 0))
+
     def test_wrong_colours_are_told(self):
         self.assertIn('colours', self.run_it(self.bridge(colours=200))[0])
 

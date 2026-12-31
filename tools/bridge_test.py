@@ -102,7 +102,7 @@ def check_fields(data, run=b'VFM'):
     if not data.startswith(b'OK ' + run):
         raise TestError(f'VFM -> {bytes(data[:60])!r}')
     at = data.index(b'\n') + 1
-    fields_, bad, stray, rows, rows_missing, quality, last = [], 0, 0, 0, 0, 0, -1     # fields_: (state, JPEG)
+    fields_, bad, stray, rows, rows_missing, quality, last, times = [], 0, 0, 0, 0, 0, -1, []     # fields_: (state, JPEG)
     while at < end_at:
         m = VFJ.match(data, at)
         if not m:
@@ -117,9 +117,17 @@ def check_fields(data, run=b'VFM'):
             bad, at = bad + 1, m.end()
             continue
         fields_.append((state, picture_))
+        times.append(int(data[at:m.end()].split()[2]))
         rows, rows_missing, quality, at = rows + n_rows, rows_missing + n_missing, quality + q, stop
     return dict(fields=fields_, bad=bad, stray=stray, missing=last + 1 - len(fields_) - bad, rows=rows, rows_missing=rows_missing,
-                quality=quality / max(1, len(fields_)), overruns=int(end.split()[5]))
+                quality=quality / max(1, len(fields_)), overruns=int(end.split()[5]),
+                stops=pauses(times))
+
+
+def pauses(times):
+    """How long the picture stays the same, in ms: (the longest, how many of more than 100)"""
+    gaps = [(b - a) / 1000 for a, b in zip(times, times[1:])]
+    return round(max(gaps, default=0)), sum(g > 100 for g in gaps)
 
 
 def last_lines(records, count):
@@ -328,8 +336,8 @@ RAW_MODES = (('detalle', 60), ('fluido', 5))          # lowest JPEG quality: abo
 FFMPEG_TIMEOUT = 60
 # --h264: (name, kB/s, largest QP): what fits in a good port and in a slow one; JPEG with the same bytes, to compare
 H264_MODES = (('h264-850', 850, 36), ('h264-400', 400, 40), ('h264-220', 220, 44))
-JPEG_MODES = (('jpeg-850', 850, 60), ('jpeg-220', 220, 5))
-USB_SHARE = 0.9                       # of what the USB gives alone
+JPEG_MODES = (('jpeg-850', 850, 60), ('jpeg-220', 220, 5))      # the first, what FPV-PitScope asked for before H.264
+USB_SHARE = 0.95                      # of what the USB gives alone
 KEY = 16                              # state of a field in H.264: a whole picture
 FULL_RANGE = 'scale=in_range=pc:out_range=pc:in_color_matrix=bt601'          # the stream does not say it
 
@@ -385,7 +393,8 @@ def record_raw(h, name, mode, seconds, out, log):
     log(f"{name}: {data[:data.index(10)].decode('ascii', 'replace')} (codes of a packet, buffers of the C5, level); {last_line(data, b'END VFMRAW')[1]}")
     n = len(v['fields'])
     log(f"{name}: {n / seconds:.1f} fields/s, {100 * (1 - v['rows_missing'] / max(1, v['rows'])):.1f} % of their lines, "
-        f"{sum(len(p) for _, p in v['fields']) / seconds / 1e6:.2f} MB/s, quality {v['quality']:.0f}, {v['bad']} bad and {v['missing']} missing fields, {v['stray']} stray bytes")
+        f"{sum(len(p) for _, p in v['fields']) / seconds / 1e6:.2f} MB/s, quality {v['quality']:.0f}, {v['bad']} bad and {v['missing']} missing fields, {v['stray']} stray bytes; "
+        f"longest stop {v['stops'][0]} ms, {v['stops'][1]} of more than 100")
     if n and mode.startswith('P4H264'):
         sizes = [[len(p) for s, p in v['fields'] if bool(s & KEY) == key] for key in (True, False)]
         log('  ' + ', '.join(f'{len(k)} {what} of {sum(k) / max(1, len(k)) / 1000:.1f} kB' for k, what in zip(sizes, ('whole pictures', 'predicted'))))
@@ -464,7 +473,19 @@ def run_h264(port, freq, seconds, out, log=print):
             log(found[-1])
     for command in ('P4RAW 0 0 102', 'GAIN HARDWARE'):
         h.ask(command)
+    side_by_side(Path(out), 'jpeg-850', 'h264-400', log)
     return found
+
+
+def side_by_side(out, left, right, log):
+    """Both videos at once: they were recorded one after the other, so the camera has to be still"""
+    ffmpeg, files = shutil.which('ffmpeg'), [out / f'color-{n}.mp4' for n in (left, right)]
+    if not ffmpeg or not all(f.exists() for f in files):
+        return
+    to = out / f'{left}-izquierda_{right}-derecha.mp4'
+    r = subprocess.run([ffmpeg, '-y', '-loglevel', 'error', '-i', str(files[0]), '-i', str(files[1]), '-filter_complex', 'hstack=shortest=1,fps=60',
+                        '-crf', '16', str(to)], capture_output=True)
+    log(f'  {to}' if not r.returncode else f"  {to.name}: {r.stderr.decode(errors='replace').strip()[:200]}")
 
 
 def save_h264(out, fields_, log, name, seconds):
