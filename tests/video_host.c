@@ -7,10 +7,13 @@
  *   video_host field <pal|ntsc> key=value...       prints the fields, writes the last pair of them to out=
  *     ms=, snr= (dB in 40 MHz), off= (Hz, carrier at blanking), dev= (Hz per volt), ppm=, lose= (every how many packets
  *     one is lost), pol=-1, pass= (fields let pass between those drawn), out= (raw YUYV of both fields)
+ *     threads= (how many draw the lines, draw_pool.h; 0: the decoder itself)
  *   video_host bars <y> <u> <v>                    the bars of video_bars, one field, on stdout
  * The picture: colour bars on the top 45 %, then a white bar 0.4 us wide and black/white stripes of 1.25 MHz, then six
  * grey steps. */
 #include <math.h>
+#include <pthread.h>
+#include <sched.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -20,7 +23,7 @@
 #include <io.h>
 #endif
 #include "phase_proto.h"
-#include "video.h"
+#include "draw_pool.h"
 #include "demod_tab.h"
 #define PI 3.14159265358979
 
@@ -79,15 +82,30 @@ static uint32_t rnd_state = 1;
 static double uniform(void) { rnd_state ^= rnd_state << 13; rnd_state ^= rnd_state >> 17; rnd_state ^= rnd_state << 5; return (rnd_state + 0.5) / 4294967296.0; }
 static double gauss(void) { return sqrt(-2 * log(uniform())) * cos(2 * PI * uniform()); }
 
-static uint8_t field[2][VIDEO_LINE_BYTES * VIDEO_ROWS_MAX], work[VIDEO_LINE_BYTES * VIDEO_ROWS_MAX];
+static uint8_t field[2][VIDEO_LINE_BYTES * VIDEO_ROWS_MAX], work[4][VIDEO_LINE_BYTES * VIDEO_ROWS_MAX];
+static video_page_t page[4];
+static _Atomic bool taken[4], over;
 static int pass, since;
-static uint8_t *begin(void *ctx, const video_field_t *f) { (void)ctx; (void)f; if (since < pass) { since++; return NULL; } since = 0; return work; }
-static void end(void *ctx, const video_field_t *f, uint8_t *image) {
-    (void)ctx;
-    memcpy(field[f->second], image, VIDEO_LINE_BYTES * f->rows);
-    printf("FIELD t %lld rows %u missing %u field %u second %d ntsc %d colour %d tip %d blank %d\n", (long long)f->t_us, f->rows, f->missing, f->field, f->second,
-           f->ntsc, f->colour, f->tip_khz, f->blank_khz);
+static draw_pool_t pool;
+static video_page_t *begin(void *ctx, const video_field_t *f) {
+    (void)ctx; (void)f;
+    if (since < pass) { since++; return NULL; }
+    since = 0;
+    for (unsigned k = 0;; k = (k + 1) % 4) if (!atomic_exchange(&taken[k], true)) { page[k].image = work[k]; return &page[k]; }
 }
+static void end(void *ctx, video_page_t *p) {
+    (void)ctx;
+    const video_field_t *f = &p->f;
+    if (!p->broken) {
+        memcpy(field[f->second], p->image, VIDEO_LINE_BYTES * f->rows);
+        printf("FIELD t %lld rows %u missing %u field %u second %d ntsc %d colour %d tip %d blank %d\n", (long long)f->t_us, f->rows, f->missing, f->field,
+               f->second, f->ntsc, f->colour, f->tip_khz, f->blank_khz);
+    }
+    taken[p - page] = false;
+}
+static video_line_t *slot(void *ctx) { (void)ctx; video_line_t *l; while (!(l = draw_pool_slot(&pool))) sched_yield(); return l; }
+static void put(void *ctx) { (void)ctx; draw_pool_put(&pool); }
+static void *painter(void *arg) { (void)arg; for (;;) { const bool last = over; if (!draw_pool_work(&pool)) { if (last) return NULL; sched_yield(); } } }
 
 static const char *option(int argc, char **argv, const char *name, const char *other) {
     const size_t n = strlen(name);
@@ -102,8 +120,8 @@ int main(int argc, char **argv) {
 #ifdef _WIN32
         _setmode(_fileno(stdout), _O_BINARY);
 #endif
-        video_bars(work, 16, o);
-        fwrite(work, 1, 16 * VIDEO_LINE_BYTES, stdout);
+        video_bars(work[0], 16, o);
+        fwrite(work[0], 1, 16 * VIDEO_LINE_BYTES, stdout);
         return 0;
     }
     if (argc < 3 || strcmp(argv[1], "field")) return 2;
@@ -114,10 +132,15 @@ int main(int argc, char **argv) {
     pass = (int)NUM("pass", "0"); since = pass;
     const double amp = 100, noise = amp * pow(10, -snr / 20) / sqrt(2);
     video_t *v = malloc(video_size());
-    video_init(v, &(video_out_t){ begin, end, NULL }, yuyv);
+    const int threads = (int)NUM("threads", "0");
+    static video_out_t to = { .begin = begin, .end = end };
+    pthread_t painters[8];
+    if (threads) { to.slot = slot; to.put = put; draw_pool_init(&pool, &to); }
+    for (int k = 0; k < threads; k++) pthread_create(&painters[k], NULL, painter, NULL);
+    video_init(v, &to, yuyv);
     double ph = 1, spent = 0; uint64_t n = 0;
     for (unsigned k = 0; k < packets; k++) {
-        static uint8_t x[PHASE_CODES * 4], code[PHASE_CODES];
+        static uint8_t x[PHASE_CODES * 4], code[PHASE_CODES] __attribute__((aligned(4)));
         for (unsigned j = 0; j < sizeof(x); j++, n++) {
             ph += 2 * PI * (off + pol * dev * composite(s, (0.0213 + n / 40e6) * clock_)) / 40e6;
             const double i = amp * cos(ph) + noise * gauss(), q = -(amp * sin(ph) + noise * gauss());
@@ -129,6 +152,8 @@ int main(int argc, char **argv) {
         video_feed(v, code, PHASE_CODES, k * PHASE_CODES);
         spent += (double)(clock() - c);
     }
+    over = true;
+    for (int k = 0; k < threads; k++) pthread_join(painters[k], NULL);
     const video_stats_t t = video_stats(v);
     printf("STATS lines %u synced %u drawn %u relocks %u fields %u passed %u locked %d colour %d\n", t.lines, t.synced, t.drawn, t.relocks, t.fields, t.passed, t.locked, t.colour);
     fprintf(stderr, "%.0f ns/line\n", t.lines ? spent / CLOCKS_PER_SEC * 1e9 / t.lines : 0);

@@ -4,7 +4,7 @@
  * Puts the video lines of the C5 together in fields and sends each one compressed (P4JPEG, docs/p4-bridge.md):
  *   VFJ <seq> <t_us> <rows> <px> <missing> <crc32> <quality> <field> <state> <tip_khz> <blank_khz> <bytes>\n
  *   + <bytes> of JPEG, grey
- * Of the pictures drawn from VFMRAW (raw_video.h), in colour, <px> is 640, <state> has 8 and black is 0 and white 255.
+ * Of the pictures drawn from VFMRAW (raw_video.h), in colour, <px> is 528, <state> has 8 and black is 0 and white 255.
  * tip and blank: as in VFL, of the frame of the C5 that started the field.  state: 2 second field of the frame, 4 NTSC.  Row 0 is line 23 / 336 (PAL, 288 rows) or 22 / 285 (NTSC, 240 rows).
  * Levels as in VFL, black 64 and white 213, but white past 255 is 255 (the C5 wraps it).
  * Plain C, tested on the host (tests/test_p4_picture.py); the encoder is jpeg_enc.c. */

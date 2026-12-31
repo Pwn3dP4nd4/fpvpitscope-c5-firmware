@@ -3,7 +3,7 @@
  *
  * P4RAW (docs/p4-bridge.md): the packets of VFMRAW decoded by video.c and sent as JPEG in colour, in the VFJ frames of
  * picture.h.  Between the packets and the decoder there is a ring in the PSRAM, so that the C5 never waits; one task
- * decodes, another compresses and sends.  Whole frames (both fields) are skipped when the USB or the decoder cannot
+ * finds the lines, one per core draws them (draw_pool.h) and another compresses and sends.  Whole frames (both fields) are skipped when the USB or the decoder cannot
  * keep up. */
 #pragma once
 #include <stdbool.h>

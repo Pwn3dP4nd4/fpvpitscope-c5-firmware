@@ -8,7 +8,7 @@
  *                     direct: past the driver of the USB Serial/JTAG, to compare
  *   P4JPEG <kB/s>     the lines of the C5 (VFMZ 0) leave as JPEG fields of that many bytes a second (picture.h); 0: as lines
  *   P4RAW <kB/s> <quality> [<yuv>]   what VFMRAW brings from the C5 is decoded here and leaves as JPEG fields in colour,
- *                     640 px (raw_video.h), of that many bytes a second but never below that quality: fields are
+ *                     528 px (raw_video.h), of that many bytes a second but never below that quality: fields are
  *                     skipped first.  yuv: places of Y, U and V in the picture the encoder takes, 013 if not given; 0 0: off
  *   P4BARS <yuv>      one such field with known colours, to find out that order
  *   P4RAW?            counters of the last VFMRAW
@@ -34,7 +34,7 @@
 #include "sdio_test_proto.h"
 #include "usb_port.h"
 
-#define BRIDGE_VERSION "0.4.0"
+#define BRIDGE_VERSION "0.5.0"
 #define LINK_KHZ 40000u          /* measured without errors; the video needs 4.2 MB/s and this gives 11.9 */
 #define RD_SIZE 32768u
 #define RD_BUFS 4u
@@ -49,6 +49,7 @@ static StreamBufferHandle_t to_c5;            /* bridge task -> link task */
 static SemaphoreHandle_t usb_lock;            /* the sender of raw_video.c writes whole frames between the lines of the C5 */
 static bool usb_held;                         /* by the bridge task */
 static volatile bool stop_c5;                 /* from the sender: nobody reads */
+static volatile bool drawing;                 /* P4RAW: the core of the link is also needed to draw */
 static volatile bool reopen;                  /* P4RESET */
 static volatile unsigned io_err, opened;      /* one writer: the link task */
 static br_c5_t from_c5;
@@ -87,7 +88,7 @@ static void link_task(void *arg) {
         if (send_to_c5()) busy = now;
         if (!p.buf) xQueueReceive(q_free, &p, portMAX_DELAY);     /* the host does not read: the C5 has to wait */
         const esp_err_t e = c5_link_read(p.buf, RD_SIZE, &p.n);
-        if (e == ESP_ERR_NOT_FOUND) { errors = 0; if (now - busy > QUIET_US) vTaskDelay(1); continue; }
+        if (e == ESP_ERR_NOT_FOUND) { errors = 0; if (drawing || now - busy > QUIET_US) vTaskDelay(1); continue; }
         if (e != ESP_OK) { io_err++; errors++; vTaskDelay(1); continue; }
         errors = 0; busy = now;
         xQueueSend(q_full, &p, portMAX_DELAY);
@@ -182,11 +183,11 @@ static bool parse_order(const char *s, video_order_t *o) {
 
 static void raw_mode(unsigned kBps, unsigned quality, const char *order) {
     raw_video_cfg_t c = { .kBps = kBps, .quality_min = quality };
-    from_c5.phases = NULL;
+    from_c5.phases = NULL; drawing = false;
     if (!parse_order(order, &c.order) || quality > 95) { say("ERR p4_command\n"); return; }
     if (kBps) {
         if (!raw_video_start(&c, out_frame)) { say("ERR p4_memory\n"); return; }
-        from_c5.phases = raw_video_packet;
+        from_c5.phases = raw_video_packet; drawing = true;
     }
     say("OK\n");
 }
@@ -198,7 +199,7 @@ static void bars(const char *order) {
 }
 
 static void run_command(void) {
-    unsigned n, q; char x, how[8], s[400];
+    unsigned n, q; char x, how[8], s[512];
     if (!strcmp(command, "P4?")) {
         snprintf(s, sizeof(s), "P4 " BRIDGE_VERSION " usb %s caps P4JPEG P4RAW link_khz %d opened %u ioerr %u frames %" PRIu32 " bad %" PRIu32 " dropped %" PRIu64
                  " jpeg_failed %" PRIu32 " jpeg_quality %u jpeg_max_us %" PRIu32 "\n",

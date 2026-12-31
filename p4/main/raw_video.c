@@ -5,24 +5,26 @@
 #include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
+#include "esp_cpu.h"
 #include "esp_heap_caps.h"
 #include "esp_rom_crc.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
+#include "draw_pool.h"
 #include "jpeg_enc.h"
 #include "picture.h"
 
 #define RING 512u                 /* packets: 105 ms of video, 1 MB */
-#define FIELDS 4u                 /* being drawn, waiting and being sent: two frames */
+#define FIELDS 6u                 /* being drawn, waiting and being sent: three frames */
 #define FIELD_BYTES (VIDEO_LINE_BYTES * VIDEO_ROWS_MAX)
 #define JPEG_SIZE (96u * 1024)
 #define ALIGN 128u
 #define STATE_COLOUR 8u
 
 typedef struct { bool first; uint32_t index, count; uint8_t codes[PHASE_CODES]; } packet_t;
-typedef struct { uint8_t *image; video_field_t f; uint32_t seq; } drawn_t;
+typedef struct { video_page_t *page; uint32_t seq; } drawn_t;
 
 static packet_t *ring;
 static _Atomic uint32_t ring_in, ring_out;        /* free-running; one writer each */
@@ -32,11 +34,15 @@ static video_t *video;
 static uint8_t *jpeg;
 static raw_video_cfg_t cfg;
 static raw_video_send_t send_fn;
-static drawn_t drawing; static bool frame_on;
+static draw_pool_t *pool;
+static struct { TaskHandle_t task; _Atomic bool asleep; } painter[2];       /* one per core */
+static bool frame_on;
 static uint32_t field_seq;
 static volatile unsigned quality;
 /* of the last run */
-static struct { uint32_t packets, lost, full, backlog_max, sent, failed; int64_t t0, t1, busy_us; } st;
+static struct { uint32_t packets, lost, full, backlog_max, sent, failed, waits; int64_t t0, t1, busy_us, drew_us[2]; } st;
+static uint32_t least[4];         /* cycles of each work without interruptions: LEAST_* */
+enum { LEAST_FEED, LEAST_LUMA = DRAW_LUMA, LEAST_COLOUR = DRAW_COLOUR };
 static uint32_t next_seq; static bool restart;    /* a new run whose first packet has not entered the ring */
 
 /* ---- packets, from the bridge task --------------------------------------- */
@@ -58,26 +64,40 @@ void raw_video_packet(void *ctx, const phase_hdr_t *h, const uint8_t *codes) {
 }
 
 /* ---- decoder task -------------------------------------------------------- */
+static void keep_least(unsigned what, uint32_t cycles) { if (!least[what] || cycles < least[what]) least[what] = cycles; }
+
 /* Two fields or none, so that the host can put them together */
-static uint8_t *begin_field(void *ctx, const video_field_t *f) {
+static video_page_t *begin_field(void *ctx, const video_field_t *f) {
     (void)ctx;
     if (!f->second) frame_on = uxQueueMessagesWaiting(q_empty) >= 2 && ring_in - ring_out < RING / 2;
-    if (!frame_on || xQueueReceive(q_empty, &drawing, 0) != pdTRUE) return NULL;
-    return drawing.image;
+    drawn_t d;
+    return frame_on && xQueueReceive(q_empty, &d, 0) == pdTRUE ? d.page : NULL;
 }
-static void end_field(void *ctx, const video_field_t *f, uint8_t *image) {
-    (void)ctx; (void)image;
-    drawing.f = *f; drawing.seq = field_seq++;
-    xQueueSend(q_drawn, &drawing, 0);                 /* as long as there are fields: it does not wait */
-    drawing.image = NULL;
+/* From the painter that ends it */
+static void end_field(void *ctx, video_page_t *page) {
+    (void)ctx;
+    const drawn_t d = { .page = page, .seq = page->broken ? 0 : field_seq++ };
+    xQueueSend(page->broken ? q_empty : q_drawn, &d, 0);      /* as long as there are fields: it does not wait */
 }
+static video_line_t *wait_slot(void *ctx) {
+    (void)ctx;
+    video_line_t *l;
+    for (; !(l = draw_pool_slot(pool)); st.waits++) vTaskDelay(1);    /* half of the pool is drawn meanwhile */
+    return l;
+}
+static void put_line(void *ctx) {
+    (void)ctx;
+    draw_pool_put(pool);
+    atomic_thread_fence(memory_order_seq_cst);
+    for (unsigned k = 0; k < 2; k++) if (atomic_exchange(&painter[k].asleep, false)) xTaskNotifyGive(painter[k].task);
+}
+static const video_out_t to_painters = { .begin = begin_field, .end = end_field, .slot = wait_slot, .put = put_line };
 
 static void start_decoder(void) {
-    const video_out_t out = { begin_field, end_field, NULL };
-    if (drawing.image) xQueueSend(q_empty, &drawing, 0);      /* the run before ended in the middle of a field */
-    drawing.image = NULL;
+    video_stop(video);                                /* the run before ended in the middle of a field */
     frame_on = false; field_seq = 0;
-    video_init(video, &out, cfg.order);
+    memset(least, 0, sizeof(least));
+    video_init(video, &to_painters, cfg.order);
 }
 
 static void decoder_task(void *arg) {
@@ -88,24 +108,43 @@ static void decoder_task(void *arg) {
         const packet_t *p = &ring[out % RING];
         const int64_t t0 = esp_timer_get_time();
         if (p->first) start_decoder();
+        const uint32_t c0 = esp_cpu_get_cycle_count();
         video_feed(video, p->codes, p->count, p->index);
+        keep_least(LEAST_FEED, esp_cpu_get_cycle_count() - c0);
         st.busy_us += esp_timer_get_time() - t0;
         atomic_store_explicit(&ring_out, out + 1, memory_order_release);
     }
 }
 
+/* ---- painter tasks, one per core ----------------------------------------- */
+static void painter_task(void *arg) {
+    const unsigned me = (unsigned)(uintptr_t)arg;
+    for (;;) {
+        const int64_t t0 = esp_timer_get_time();
+        const uint32_t c0 = esp_cpu_get_cycle_count();
+        const draw_part_t part = draw_pool_work(pool);
+        if (part != DRAW_NOTHING) {
+            keep_least(part, esp_cpu_get_cycle_count() - c0);
+            st.drew_us[me] += esp_timer_get_time() - t0;
+            atomic_store(&painter[me].asleep, false);
+        } else if (!atomic_exchange(&painter[me].asleep, true)) atomic_thread_fence(memory_order_seq_cst);      /* and looks once more */
+        else ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    }
+}
+
 /* ---- sender task --------------------------------------------------------- */
 static void send_field(const drawn_t *d) {
-    const uint32_t target = cfg.kBps * 1000 / (d->f.ntsc ? 60 : 50);
+    const video_field_t *w = &d->page->f;
+    const uint32_t target = cfg.kBps * 1000 / (w->ntsc ? 60 : 50);
     if (!d->seq || quality < cfg.quality_min) quality = PICTURE_QUALITY_START > cfg.quality_min ? PICTURE_QUALITY_START : cfg.quality_min;
     const unsigned q = quality;
-    const size_t n = jpeg_enc_colour(d->image, VIDEO_PX, d->f.rows, q, jpeg, JPEG_SIZE);
+    const size_t n = jpeg_enc_colour(d->page->image, VIDEO_PX, w->rows, q, jpeg, JPEG_SIZE);
     const unsigned next = picture_quality(q, n ? (uint32_t)n : 2 * target, target);
     quality = next < cfg.quality_min ? cfg.quality_min : next;
     if (!n) { st.failed++; return; }
     char h[BR_HDR_MAX];
-    const picture_header_t f = { .seq = d->seq, .t_us = d->f.t_us, .rows = d->f.rows, .px = VIDEO_PX, .missing = d->f.missing, .quality = q, .field = d->f.field,
-                                 .state = d->f.second * 2u + d->f.ntsc * 4u + STATE_COLOUR, .tip = d->f.tip_khz, .blank = d->f.blank_khz };
+    const picture_header_t f = { .seq = d->seq, .t_us = w->t_us, .rows = w->rows, .px = VIDEO_PX, .missing = w->missing, .quality = q, .field = w->field,
+                                 .state = w->second * 2u + w->ntsc * 4u + STATE_COLOUR, .tip = w->tip_khz, .blank = w->blank_khz };
     const int k = picture_header(h, &f, esp_rom_crc32_le(0, jpeg, (uint32_t)n), (uint32_t)n);
     if (send_fn((const uint8_t *)h, (size_t)k, jpeg, n)) st.sent++;
 }
@@ -131,13 +170,20 @@ static bool allocate(void) {
     if (!ring && !(ring = psram(RING * sizeof(packet_t)))) return false;
     if (!jpeg && !(jpeg = psram(JPEG_SIZE))) return false;
     if (!video && !(video = heap_caps_calloc(1, video_size(), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT))) return false;
+    if (!pool) {
+        if (!(pool = heap_caps_calloc(1, sizeof(*pool), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT))) return false;
+        draw_pool_init(pool, &to_painters);
+    }
     while (uxQueueMessagesWaiting(q_empty) < FIELDS) {
-        const drawn_t d = { .image = psram(FIELD_BYTES) };
-        if (!d.image) return false;
+        const drawn_t d = { .page = heap_caps_calloc(1, sizeof(video_page_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) };
+        if (!d.page) return false;
+        if (!(d.page->image = psram(FIELD_BYTES))) { heap_caps_free(d.page); return false; }
         xQueueSend(q_empty, &d, 0);
     }
     if (!jpeg_enc_engine()) return false;
-    /* below the bridge (4), which only copies packets here, and the sender, which mostly waits */
+    /* below the bridge (4), which only copies packets here, and the sender, which mostly waits; the painters with what is left */
+    for (unsigned k = 0; k < 2; k++)
+        if (!painter[k].task && xTaskCreatePinnedToCore(painter_task, "painter", 6144, (void *)(uintptr_t)k, 2, &painter[k].task, (BaseType_t)k) != pdPASS) return false;
     if (!decoder && xTaskCreatePinnedToCore(decoder_task, "decoder", 6144, NULL, 3, &decoder, 1) != pdPASS) return false;
     return done = xTaskCreatePinnedToCore(sender_task, "sender", 6144, NULL, 4, NULL, 1) == pdPASS;
 }
@@ -153,8 +199,8 @@ bool raw_video_bars(video_order_t order, raw_video_send_t send) {
     if (!allocate() || !xQueueReceive(q_empty, &d, pdMS_TO_TICKS(500))) return false;
     const picture_header_t f = { .rows = 240, .px = VIDEO_PX, .quality = 90, .state = STATE_COLOUR };
     char h[BR_HDR_MAX];
-    video_bars(d.image, f.rows, order);
-    const size_t n = jpeg_enc_colour(d.image, VIDEO_PX, f.rows, f.quality, jpeg, JPEG_SIZE);
+    video_bars(d.page->image, f.rows, order);
+    const size_t n = jpeg_enc_colour(d.page->image, VIDEO_PX, f.rows, f.quality, jpeg, JPEG_SIZE);
     if (n) (void)send((const uint8_t *)h, (size_t)picture_header(h, &f, esp_rom_crc32_le(0, jpeg, (uint32_t)n), (uint32_t)n), jpeg, n);
     xQueueSend(q_empty, &d, 0);
     return n;
@@ -164,7 +210,10 @@ int raw_video_stats(char *s, size_t size) {
     const video_stats_t v = video ? video_stats(video) : (video_stats_t){0};
     const int64_t us = st.t1 - st.t0;
     return snprintf(s, size, "P4RAW packets %" PRIu32 " lost %" PRIu32 " full %" PRIu32 " backlog_max %" PRIu32 " decoder_busy %u lines %" PRIu32 " synced %" PRIu32
-                    " drawn %" PRIu32 " fields %" PRIu32 " passed %" PRIu32 " sent %" PRIu32 " failed %" PRIu32 " relocks %" PRIu32 " colour %d quality %u jpeg_max_us %" PRIu32 "\n",
+                    " drawn %" PRIu32 " fields %" PRIu32 " passed %" PRIu32 " sent %" PRIu32 " failed %" PRIu32 " relocks %" PRIu32 " colour %d quality %u jpeg_max_us %" PRIu32
+                    " painter0 %u painter1 %u waits %" PRIu32 " packet_cycles %" PRIu32 " luma_cycles %" PRIu32 " colour_cycles %" PRIu32 "\n",
                     st.packets, st.lost, st.full, st.backlog_max, us > 0 ? (unsigned)(100 * st.busy_us / us) : 0, v.lines, v.synced, v.drawn, v.fields, v.passed, st.sent,
-                    st.failed, v.relocks, v.colour, quality, jpeg_enc_max_us());
+                    st.failed, v.relocks, v.colour, quality, jpeg_enc_max_us(),
+                    us > 0 ? (unsigned)(100 * st.drew_us[0] / us) : 0, us > 0 ? (unsigned)(100 * st.drew_us[1] / us) : 0, st.waits,
+                    least[LEAST_FEED], least[LEAST_LUMA], least[LEAST_COLOUR]);
 }
