@@ -15,8 +15,9 @@
 #define KEEP (2u * VFP_KEEP)            /* steps of the previous window in front of the new ones: more than a line */
 #define WINDOW (KEEP + PHASE_CODES)
 #define RUNS 384u
-#define SEGS 78u                        /* colour samples: the active line and one more at each side */
-#define LINE_STEPS 549u                 /* the longest of segs * seg */
+#define SEGS 80u                        /* colour samples: the active line and one more at each side */
+#define LINE_STEPS 567u                 /* the longest of segs * seg */
+#define AHEAD 10                        /* bins after a line that must be there to draw it: the pixels go past its end */
 #define LEVEL_SHIFT 5u                  /* luma table: 1/8 of a step */
 #define LEVEL_ZERO (VIDEO_LEVELS / 2)
 #define TAB_Q 1024.0f
@@ -35,8 +36,8 @@ typedef struct {
     float white, ratio;                 /* white - black in sync depths; burst as measured, in parts of white - black */
 } standard_t;
 /* ratio: the burst lasts less than burst_n (2.0 and 2.25 us without its ramps), and in PAL cos 45 of it is seen */
-static const standard_t PAL = { 4433618.75f, 54, 27, 9, 61, 66, 124, 0.7f / 0.3f, 0.15f / 0.7f * 0.70710678f * 20 / 27 };
-static const standard_t NTSC = { 315e6f / 88, 52, 28, 7, 78, 79, 98, 2.5f, 0.2f * 22.5f / 28 };
+static const standard_t PAL = { 4433618.75f, 54, 27, 9, 63, 66, 124, 0.7f / 0.3f, 0.15f / 0.7f * 0.70710678f * 20 / 27 };
+static const standard_t NTSC = { 315e6f / 88, 52, 28, 7, 80, 79, 98, 2.5f, 0.2f * 22.5f / 28 };
 
 struct video {
     vf_t lines;
@@ -52,7 +53,7 @@ struct video {
     float pr, pi, amp, swing;           /* the last burst, its amplitude, which lines invert V (PAL) */
     bool colour;
     /* field being drawn */
-    video_field_t f; video_page_t *page; bool open; int uv_row;        /* uv_row: the last one with colour */
+    video_field_t f; video_page_t *page; video_strip_t *strip; bool open; int uv_row;        /* uv_row: the last one with colour */
     video_line_t line; video_colour_t above;                /* when nobody else draws */
     uint32_t drawn, fields, passed;
 };
@@ -132,7 +133,7 @@ void video_draw_luma(const video_line_t *l) {
     const unsigned at = l->skew + (unsigned)(l->start >> 16) - 1, by = 8 * (at & 3);
     const uint32_t *w = (const uint32_t *)(const void *)l->x + at / 4;
     const uint8_t *const level = l->level;
-    uint8_t *restrict o = l->page->image + l->row * VIDEO_LINE_BYTES + l->order.y;
+    uint8_t *restrict o = l->strip->image + l->row * VIDEO_LINE_BYTES + l->order.y;
 #define NEXT(e, o_) do { const uint32_t n_ = *++w ^ 0x80808080u, x_ = held >> by | (n_ << (31 - by)) << 1;                       \
                          held = n_; e = x_ & 0xff00ffu; o_ = (x_ >> 8) & 0xff00ffu; } while (0)
     uint32_t held = *w ^ 0x80808080u, e, d;                     /* e: steps 0 and 2; d: 1 and 3 */
@@ -186,7 +187,7 @@ static void colour_line(const video_line_t *l, const standard_t *s, int32_t (*z)
 
 /* From the sums to the pixels, in sixteenths between each two */
 static void put_colour(const video_line_t *l, const standard_t *s, const int32_t *uv) {
-    uint8_t *u = l->page->image + l->row * VIDEO_LINE_BYTES + l->order.u, *v = u - l->order.u + l->order.v;
+    uint8_t *u = l->strip->image + l->row * VIDEO_LINE_BYTES + l->order.u, *v = u - l->order.u + l->order.v;
     int32_t at[SEGS], to[SEGS];
     for (unsigned k = 0; k + 1 < s->segs; k++) { at[k] = uv[k] * 16 + (int32_t)((128u << 7 | 64) * 0x10001u); to[k] = uv[k + 1] - uv[k]; }
     const int32_t seg = (int32_t)s->seg, step = 2 * 65536 / seg;
@@ -200,7 +201,7 @@ static void put_colour(const video_line_t *l, const standard_t *s, const int32_t
 void video_draw_colour(const video_line_t *l, video_colour_t *above) {
     const standard_t *s = l->ntsc ? &NTSC : &PAL;
     if (!l->colour) {
-        uint8_t *o = l->page->image + l->row * VIDEO_LINE_BYTES;
+        uint8_t *o = l->strip->image + l->row * VIDEO_LINE_BYTES;
         for (unsigned p = 0; p < VIDEO_PX / 2; p++, o += 4) o[l->order.u] = o[l->order.v] = 128;
         return;
     }
@@ -219,7 +220,7 @@ static void describe_line(video_t *v, video_line_t *l, int64_t e, unsigned row) 
     const int32_t start = (int32_t)(2 * (e + VF_ACT0[ntsc ? 2 : 1])) - (int32_t)((VIDEO_PX * 65536 - 2 * (uint32_t)VF_ACTL[ntsc ? 2 : 1]) / 2);
     const int from = (start >> 16) - (int)s->seg;             /* step of the first sum */
     const unsigned first = (unsigned)(from - 1) & ~3u;
-    l->page = v->page; l->row = row; l->order = v->order; l->ntsc = ntsc;
+    l->strip = v->strip; l->row = row % VIDEO_STRIP_ROWS; l->order = v->order; l->ntsc = ntsc;
     l->skew = (unsigned)from - first; l->start = start - from * 65536;
     memcpy(l->x, v->step + first, sizeof(l->x));
     int black = (black_q8(v) + 128 * 256) >> LEVEL_SHIFT;
@@ -233,31 +234,61 @@ static void describe_line(video_t *v, video_line_t *l, int64_t e, unsigned row) 
     l->gu = g * 1.144f; l->gv = g * 0.813f * (ntsc || (v->lines.line_ctr & 1 ? v->swing : -v->swing) > 0 ? 1 : -1);
 }
 
-static void draw_line(video_t *v, int64_t e, unsigned row) {
-    video_line_t *l = v->out.slot ? v->out.slot(v->out.ctx) : &v->line;
-    describe_line(v, l, e, row);
-    v->page->have[row] = true;
-    v->drawn++;
-    atomic_fetch_add_explicit(&v->page->pending, 2, memory_order_relaxed);
-    if (v->out.slot) { v->out.put(v->out.ctx); return; }
-    video_draw_luma(l); video_page_done(l->page, &v->out);
-    video_draw_colour(l, &v->above); video_page_done(l->page, &v->out);
+static void close_strip(video_t *v) {
+    if (v->strip) video_strip_done(v->strip, &v->out);
+    v->strip = NULL;
 }
 
-/* ---- fields -------------------------------------------------------------- */
-static void fill_missing(video_page_t *p) {
-    unsigned last = 0;
-    while (!p->have[last]) last++;
-    for (unsigned r = 0; r < p->f.rows; r++) {
-        if (p->have[r]) last = r;
-        else { memcpy(p->image + r * VIDEO_LINE_BYTES, p->image + last * VIDEO_LINE_BYTES, VIDEO_LINE_BYTES); p->f.missing++; }
+static void open_strip(video_t *v, unsigned row) {
+    const unsigned k = row / VIDEO_STRIP_ROWS;
+    if (v->strip && v->strip->first / VIDEO_STRIP_ROWS == k) return;
+    close_strip(v);
+    video_strip_t *s = v->strip = v->out.strip(v->out.ctx);
+    s->page = v->page; s->first = k * VIDEO_STRIP_ROWS;
+    memset(s->have, 0, sizeof(s->have));
+    atomic_store_explicit(&s->pending, 1, memory_order_relaxed);
+    v->page->have[k] = true;
+    atomic_fetch_add_explicit(&v->page->pending, 1, memory_order_relaxed);
+}
+
+static void draw_line(video_t *v, int64_t e, unsigned row) {
+    open_strip(v, row);
+    video_line_t *l = v->out.slot ? v->out.slot(v->out.ctx) : &v->line;
+    describe_line(v, l, e, row);
+    v->strip->have[l->row] = true;
+    v->drawn++;
+    atomic_fetch_add_explicit(&v->strip->pending, 2, memory_order_relaxed);
+    if (v->out.slot) { v->out.put(v->out.ctx); return; }
+    video_draw_luma(l); video_strip_done(l->strip, &v->out);
+    video_draw_colour(l, &v->above); video_strip_done(l->strip, &v->out);
+}
+
+/* ---- strips and fields --------------------------------------------------- */
+/* Rows that did not arrive repeat the one above, or the first one there is.  Returns how many */
+static unsigned fill_missing(uint8_t *image, size_t size, const bool *have, unsigned n) {
+    unsigned last = 0, missing = 0;
+    while (last < n && !have[last]) last++;
+    if (last == n) return n;
+    for (unsigned r = 0; r < n; r++) {
+        if (have[r]) last = r;
+        else { memcpy(image + r * size, image + last * size, size); missing++; }
     }
+    return missing;
+}
+
+void video_strip_done(video_strip_t *s, const video_out_t *out) {
+    if (atomic_fetch_sub_explicit(&s->pending, 1, memory_order_acq_rel) != 1) return;
+    const unsigned missing = fill_missing(s->image, VIDEO_LINE_BYTES, s->have, VIDEO_STRIP_ROWS);
+    atomic_fetch_add_explicit(&s->page->missing, missing, memory_order_relaxed);
+    out->copy(out->ctx, s);
 }
 
 void video_page_done(video_page_t *page, const video_out_t *out) {
-    if (atomic_fetch_sub_explicit(&page->pending, 1, memory_order_acq_rel) != 1) return;
-    if (!page->broken) fill_missing(page);
-    out->end(out->ctx, page);
+    if (atomic_fetch_sub_explicit(&page->pending, 1, memory_order_acq_rel) == 1) out->end(out->ctx, page);
+}
+
+void video_page_finish(video_page_t *p) {
+    p->f.missing = atomic_load(&p->missing) + VIDEO_STRIP_ROWS * fill_missing(p->image, VIDEO_STRIP_BYTES, p->have, p->f.rows / VIDEO_STRIP_ROWS);
 }
 
 static void end_field(video_t *v) {
@@ -265,6 +296,7 @@ static void end_field(video_t *v) {
     v->open = false;
     if (!v->page) { v->passed++; return; }
     v->fields++;
+    close_strip(v);
     video_page_done(v->page, &v->out);
     v->page = NULL;
 }
@@ -285,6 +317,7 @@ static void begin_field(video_t *v, unsigned flags, unsigned field) {
     memset(v->page->have, 0, sizeof(v->page->have));
     fill_levels(v, v->page->level);
     atomic_store_explicit(&v->page->pending, 1, memory_order_relaxed);
+    atomic_store_explicit(&v->page->missing, 0, memory_order_relaxed);
 }
 
 static void on_line(void *ctx, int64_t e, unsigned flags, unsigned line, unsigned field) {
@@ -357,7 +390,7 @@ void video_feed(video_t *v, const uint8_t *phase, unsigned n, uint32_t index) {
     const unsigned total = v->kept + n;
     v->bins[total / 2] = 0;
     v->lines.blk0 = (v->at / 2) << 16;
-    (void)vf_lines(&v->lines, total / 2, v->at * 16 / 10, NULL, 0, (int64_t)v->lines.T16 + (3 << 16), 0);
+    (void)vf_lines(&v->lines, total / 2, v->at * 16 / 10, NULL, 0, (int64_t)v->lines.T16 + (AHEAD << 16), 0);
     keep_tail(v, total);
 }
 

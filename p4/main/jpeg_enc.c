@@ -20,9 +20,15 @@ bool jpeg_enc_engine(void) {
     return engine;
 }
 
+/* P4RAW may have taken the internal memory */
+static uint8_t *buffer(size_t n) {
+    uint8_t *p = heap_caps_aligned_calloc(ALIGN, 1, n, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+    return p ? p : heap_caps_aligned_calloc(ALIGN, 1, n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+}
+
 bool jpeg_enc_init(uint8_t **image) {
-    if (!picture) picture = heap_caps_aligned_calloc(ALIGN, 1, PICTURE_PX_MAX * PICTURE_ROWS_MAX, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
-    if (!out) out = heap_caps_aligned_calloc(ALIGN, 1, OUT_SIZE, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+    if (!picture) picture = buffer(PICTURE_PX_MAX * PICTURE_ROWS_MAX);
+    if (!out) out = buffer(OUT_SIZE);
     *image = picture;
     return picture && out && jpeg_enc_engine();
 }

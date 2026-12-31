@@ -8,7 +8,7 @@
  *                     direct: past the driver of the USB Serial/JTAG, to compare
  *   P4JPEG <kB/s>     the lines of the C5 (VFMZ 0) leave as JPEG fields of that many bytes a second (picture.h); 0: as lines
  *   P4RAW <kB/s> <quality> [<yuv>]   what VFMRAW brings from the C5 is decoded here and leaves as JPEG fields in colour,
- *                     528 px (raw_video.h), of that many bytes a second but never below that quality: fields are
+ *                     544 px (raw_video.h), of that many bytes a second but never below that quality: fields are
  *                     skipped first.  yuv: places of Y, U and V in the picture the encoder takes, 013 if not given; 0 0: off
  *   P4BARS <yuv>      one such field with known colours, to find out that order
  *   P4RAW?            counters of the last VFMRAW
@@ -34,14 +34,14 @@
 #include "sdio_test_proto.h"
 #include "usb_port.h"
 
-#define BRIDGE_VERSION "0.5.1"
+#define BRIDGE_VERSION "0.6.0"
 #define LINK_KHZ 40000u          /* measured without errors; the video needs 4.2 MB/s and this gives 11.9 */
-#define RD_SIZE 32768u
+#define RD_SIZE 16384u
 #define RD_BUFS 4u
 #define TO_C5_SIZE 2048u
 #define ERRORS_MAX 100u          /* failed reads in a row, 1 ms each: the C5 has restarted */
 #define NAP_US 100               /* while drawing.  The C5 shows its next buffers only when the last ones have been read: with 1 ms of
-                                    pause its 16 buffers (3.2 ms) did not last and 8 % of the packets were lost */
+                                    pause its buffers (16, 3.2 ms) did not last and 8 % of the packets were lost */
 #define QUIET_US 1000000         /* after this long without data the C5 is asked every tick, not all the time */
 
 typedef struct { uint8_t *buf; size_t n; } piece_t;
@@ -211,7 +211,7 @@ static void bars(const char *order) {
 }
 
 static void run_command(void) {
-    unsigned n, q; char x, how[8], s[640];
+    unsigned n, q; char x, how[8], s[768];
     if (!strcmp(command, "P4?")) {
         snprintf(s, sizeof(s), "P4 " BRIDGE_VERSION " usb %s caps P4JPEG P4RAW link_khz %d opened %u ioerr %u frames %" PRIu32 " bad %" PRIu32 " dropped %" PRIu64
                  " jpeg_failed %" PRIu32 " jpeg_quality %u jpeg_max_us %" PRIu32 "\n",

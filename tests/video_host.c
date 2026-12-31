@@ -84,7 +84,9 @@ static double gauss(void) { return sqrt(-2 * log(uniform())) * cos(2 * PI * unif
 
 static uint8_t field[2][VIDEO_LINE_BYTES * VIDEO_ROWS_MAX], work[4][VIDEO_LINE_BYTES * VIDEO_ROWS_MAX];
 static video_page_t page[4];
-static _Atomic bool taken[4], over;
+static uint8_t strips[3][VIDEO_STRIP_BYTES];
+static video_strip_t strip_[3];
+static _Atomic bool taken[4], strip_taken[3], over;
 static int pass, since;
 static draw_pool_t pool;
 static video_page_t *begin(void *ctx, const video_field_t *f) {
@@ -93,8 +95,24 @@ static video_page_t *begin(void *ctx, const video_field_t *f) {
     since = 0;
     for (unsigned k = 0;; k = (k + 1) % 4) if (!atomic_exchange(&taken[k], true)) { page[k].image = work[k]; return &page[k]; }
 }
+static video_strip_t *strip(void *ctx) {
+    (void)ctx;
+    for (unsigned k = 0;; k = (k + 1) % 3) {
+        if (!atomic_exchange(&strip_taken[k], true)) { strip_[k].image = strips[k]; return &strip_[k]; }
+        if (!draw_pool_work(&pool)) sched_yield();
+    }
+}
+static video_out_t to;
+static void copy(void *ctx, video_strip_t *s) {
+    (void)ctx;
+    video_page_t *p = s->page;
+    memcpy(p->image + s->first * VIDEO_LINE_BYTES, s->image, VIDEO_STRIP_BYTES);
+    strip_taken[s - strip_] = false;
+    video_page_done(p, &to);
+}
 static void end(void *ctx, video_page_t *p) {
     (void)ctx;
+    video_page_finish(p);
     const video_field_t *f = &p->f;
     if (!p->broken) {
         memcpy(field[f->second], p->image, VIDEO_LINE_BYTES * f->rows);
@@ -133,7 +151,7 @@ int main(int argc, char **argv) {
     const double amp = 100, noise = amp * pow(10, -snr / 20) / sqrt(2);
     video_t *v = malloc(video_size());
     const int threads = (int)NUM("threads", "0");
-    static video_out_t to = { .begin = begin, .end = end };
+    to = (video_out_t){ .begin = begin, .strip = strip, .copy = copy, .end = end };
     pthread_t painters[8];
     if (threads) { to.slot = slot; to.put = put; draw_pool_init(&pool, &to); }
     for (int k = 0; k < threads; k++) pthread_create(&painters[k], NULL, painter, NULL);

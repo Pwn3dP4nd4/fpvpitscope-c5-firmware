@@ -8,7 +8,7 @@ the speed of the USB alone, and then the 256 px video of the C5, checking the CR
   python tools/bridge_test.py --port COM14 --diagnose      what holds a slow USB back
   python tools/bridge_test.py --port COM14 --compressed    the compressed video (VFMZ) by the full speed USB, with a picture of each mode
   python tools/bridge_test.py --port COM14 --jpeg          256 px compressed by the P4 (P4JPEG), with its video
-  python tools/bridge_test.py --port COM14 --raw           528 px in colour decoded by the P4 (VFMRAW), next to --jpeg
+  python tools/bridge_test.py --port COM14 --raw           544 px in colour decoded by the P4 (VFMRAW), next to --jpeg
 """
 import argparse
 import re
@@ -323,7 +323,7 @@ def run_jpeg(port, freq, seconds, out, log=print):
 # --raw: places of Y, U and V in the picture that the JPEG encoder of the P4 takes; the first is what ESP-IDF says
 ORDERS = ('013', '031', '102', '120')
 BAR_COLOURS = ((191, 191, 191), (191, 191, 0), (0, 191, 191), (0, 191, 0), (191, 0, 191), (191, 0, 0), (0, 0, 191), (0, 0, 0))     # video_bars
-RAW_PX = 528                          # one per 0.1 us (p4/main/video.h)
+RAW_PX = 544                          # one per 0.1 us (p4/main/video.h)
 RAW_MODES = (('detalle', 60), ('fluido', 5))          # lowest JPEG quality: above it fields are skipped to fit
 FFMPEG_TIMEOUT = 60
 
@@ -398,7 +398,7 @@ def record_raw(h, name, quality, order, seconds, out, log):
 
 
 def run_raw(port, freq, seconds, out, log=print):
-    """The video decoded by the P4 at 528 px in colour, and the 256 px of --jpeg to compare.  Returns what is wrong."""
+    """The video decoded by the P4 at 544 px in colour, and the 256 px of --jpeg to compare.  Returns what is wrong."""
     h, usb = start(port, log)
     found = slow_usb(usb, usb_alone(h, 1)['MBps'])
     if found:
@@ -429,7 +429,7 @@ def save_fields(out, fields_, log, name='jpeg-256', seconds=None):
         return
     ntsc, colour = fields_[pair][0] & 4, fields_[pair][0] & 8
     rate = '60000/1001' if ntsc else '50'
-    if colour:                            # 528 px, already with their levels; some fields may have been skipped
+    if colour:                            # 544 px, already with their levels; some fields may have been skipped
         rate = f'{len(fields_) / seconds:.3f}'
     size, levels = f'scale={PICTURE_WIDTH}:576:flags=bilinear', f"lutyuv=y='clip((val-{BLACK})*255/{WHITE - BLACK},0,255)'"
     two = b''.join(p for _, p in fields_[pair:pair + 2])
@@ -506,7 +506,7 @@ def main():
     p.add_argument('--diagnose', action='store_true', help='only the USB, sent and read in two ways each')
     p.add_argument('--compressed', action='store_true', help='compare the plain and the compressed video')
     p.add_argument('--jpeg', action='store_true', help='256 px compressed by the P4')
-    p.add_argument('--raw', action='store_true', help='528 px in colour decoded by the P4, and --jpeg to compare')
+    p.add_argument('--raw', action='store_true', help='544 px in colour decoded by the P4, and --jpeg to compare')
     p.add_argument('--out', help='also write the results to this file')
     a = p.parse_args()
     import serial                          # pyserial, part of the ESP-IDF environment

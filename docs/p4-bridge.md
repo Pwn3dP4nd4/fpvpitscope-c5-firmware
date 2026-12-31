@@ -68,9 +68,11 @@ powershell -ExecutionPolicy Bypass -File G:\DRONE\pitscope-c5-firmware\tools\bri
 **Probado en la 1V3 el 2026-12-31** (NTSC, VTX en R6) con el puente 0.4.0: buena imagen, ningún paquete perdido, el C5 a 3,4
 ciclos por muestra de 6, pero el P4 solo dibujaba 7 campos por segundo con un núcleo. El 0.5.0, más ligero y con los dos
 núcleos, dio 28 y 30 campos por segundo, pero perdía un 8 % de los paquetes: el P4 tardaba demasiado en volver a leer al C5.
-El 0.5.1 lo corrige y **está sin probar en la placa**. El C5 no hace líneas: manda la
-fase de la señal cada 0,1 µs (un byte, 10,1 MB/s por SDIO) y el P4 decodifica PAL o NTSC **en color, a 528 px y con todas las
-líneas**. Un campo sale en JPEG de 528 x 240 (NTSC) o 528 x 288 (PAL): un
+El 0.5.1 aún perdía un 3 %, sin ir más rápido: cada
+núcleo esperaba unos 600 ciclos por cada 64 bytes de la PSRAM. El 0.6.0 trabaja en memoria interna y deja la copia a la PSRAM
+al DMA: **está sin probar en la placa**. El C5 no hace líneas: manda la
+fase de la señal cada 0,1 µs (un byte, 10,1 MB/s por SDIO) y el P4 decodifica PAL o NTSC **en color, a 544 px y con todas las
+líneas**. Un campo sale en JPEG de 544 x 240 (NTSC) o 544 x 288 (PAL): un
 punto por muestra, así que más ancho no daría más detalle. Graba los dos chips y hace la prueba entera:
 
 ```powershell

@@ -11,7 +11,7 @@ param(
     [switch]$Diagnose,          # solo el USB, mandado y leido de dos maneras: que lo frena
     [switch]$Compressed,        # video normal y comprimido, con una imagen de cada uno
     [switch]$Jpeg,              # 256 px comprimidos por el P4, con su video
-    [switch]$Raw,               # 528 px en color decodificados por el P4, y los 256 px de -Jpeg para comparar
+    [switch]$Raw,               # 544 px en color decodificados por el P4, y los 256 px de -Jpeg para comparar
     [switch]$DryRun,            # solo ensena lo que haria
     [string]$C5, [string]$P4,   # puertos para grabar, si no se encuentran solos
     [string]$Port,              # puerto USB por el que medir, si no se encuentra solo

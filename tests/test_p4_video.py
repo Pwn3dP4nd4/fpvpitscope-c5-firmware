@@ -8,11 +8,12 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-PX = 528                                 # one per 0.1 us
-LEFT, ACTIVE = {'pal': 4, 'ntsc': 1}, {'pal': 520, 'ntsc': 526}         # pixels before the active line, and of it
+PX = 544                                 # one per 0.1 us
+LEFT, ACTIVE = {'pal': 12, 'ntsc': 9}, {'pal': 520, 'ntsc': 526}         # pixels before the active line, and of it
 # (Y, U, V) of the bars at 75 %, JPEG levels
 BARS = ((191, 128, 128), (169, 32, 143), (134, 160, 32), (112, 64, 48), (79, 192, 208), (57, 96, 223), (22, 223, 112), (0, 128, 128))
 ROWS = {'pal': 288, 'ntsc': 240}
+STANDARD = {288: 'pal', 240: 'ntsc'}
 
 
 @unittest.skipUnless(shutil.which('cc'), 'Host C compiler unavailable')
@@ -45,7 +46,7 @@ class Video(unittest.TestCase):
         """Mean (Y, U, V) of the middle of each bar, over some rows"""
         found = []
         for bar in range(8):
-            at, n, total = (bar * PX // 8 + 28) & ~1, 7, [0, 0, 0]
+            at, n, total = (LEFT[STANDARD[rows]] + bar * ACTIVE[STANDARD[rows]] // 8 + 28) & ~1, 7, [0, 0, 0]
             for r in range(first, last):
                 row = picture[2 * PX * r:2 * PX * (r + 1)]
                 total[0] += sum(row[2 * at:2 * (at + 2 * n):2]); total[1] += 2 * sum(row[2 * at + 1:2 * (at + 2 * n):4]); total[2] += 2 * sum(row[2 * at + 3:2 * (at + 2 * n):4])
@@ -131,7 +132,7 @@ class Video(unittest.TestCase):
             data = subprocess.run([self.exe, 'bars', str(y), str(u), str(v)], stdout=subprocess.PIPE, check=True).stdout
             self.assertEqual(len(data), 2 * PX * 16)
             for k, want in enumerate(BARS):
-                at = 4 * (k * 33 + 16)
+                at = 4 * (k * 34 + 16)
                 self.assertEqual((data[at + y], data[at + u], data[at + v]), want)
 
 

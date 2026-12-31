@@ -2,7 +2,7 @@
  * Copyright (C) 2026 pitscope-c5 contributors
  *
  * P4RAW (docs/p4-bridge.md): the packets of VFMRAW decoded by video.c and sent as JPEG in colour, in the VFJ frames of
- * picture.h.  Between the packets and the decoder there is a ring in the PSRAM, so that the C5 never waits; one task
+ * picture.h.  Between the packets and the decoder there is a ring, so that the C5 never waits; one task
  * finds the lines and draws what it can, another on the other core only draws (draw_pool.h) and another compresses and sends.  Whole frames (both fields) are skipped when the USB or the decoder cannot
  * keep up. */
 #pragma once

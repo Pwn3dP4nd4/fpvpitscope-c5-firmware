@@ -5,6 +5,8 @@
 #include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
+#include "esp_async_memcpy.h"
+#include "esp_cache.h"
 #include "esp_cpu.h"
 #include "esp_heap_caps.h"
 #include "esp_rom_crc.h"
@@ -16,7 +18,10 @@
 #include "jpeg_enc.h"
 #include "picture.h"
 
-#define RING 512u                 /* packets: 105 ms of video, 1 MB */
+/* The PSRAM only has whole pictures, that the DMA writes and the JPEG encoder reads: measured, a core that touches it waits
+ * some 600 cycles for each 64 bytes, and that was most of the time of the bridge, the decoder and the painter */
+#define RING 40u                  /* packets: 8 ms of video, 82 kB */
+#define STRIPS 6u                 /* being drawn and copied: 3 ms, 52 kB */
 #define FIELDS 6u                 /* being drawn, waiting and being sent: three frames */
 #define FIELD_BYTES (VIDEO_LINE_BYTES * VIDEO_ROWS_MAX)
 #define JPEG_SIZE (96u * 1024)
@@ -29,7 +34,8 @@ typedef struct { video_page_t *page; uint32_t seq; } drawn_t;
 static packet_t *ring;
 static _Atomic uint32_t ring_in, ring_out;        /* free-running; one writer each */
 static TaskHandle_t decoder;
-static QueueHandle_t q_empty, q_drawn;
+static QueueHandle_t q_empty, q_drawn, q_strips;
+static async_memcpy_handle_t dma;
 static video_t *video;
 static uint8_t *jpeg;
 static raw_video_cfg_t cfg;
@@ -40,7 +46,7 @@ static bool frame_on;
 static uint32_t field_seq;
 static volatile unsigned quality;
 /* of the last run */
-static struct { uint32_t packets, lost, full, backlog_max, sent, failed, waits; int64_t t0, t1, busy_us, drew_us[2]; uint32_t parts[2]; } st;
+static struct { uint32_t packets, lost, full, backlog_max, sent, failed, waits, by_hand; int64_t t0, t1, busy_us, drew_us[2]; uint32_t parts[2]; } st;
 static uint32_t least[4];         /* cycles of each work without interruptions: LEAST_* */
 enum { LEAST_FEED, LEAST_LUMA = DRAW_LUMA, LEAST_COLOUR = DRAW_COLOUR };
 static uint32_t next_seq; static bool restart;    /* a new run whose first packet has not entered the ring */
@@ -88,11 +94,35 @@ static video_page_t *begin_field(void *ctx, const video_field_t *f) {
     drawn_t d;
     return frame_on && xQueueReceive(q_empty, &d, 0) == pdTRUE ? d.page : NULL;
 }
-/* From the painter that ends it */
+static const video_out_t to_painters;
+/* As long as there are fields and strips, the queues have room.  From a task or from the interrupt of the DMA */
+static bool give(QueueHandle_t q, const void *item) {
+    BaseType_t woken = pdFALSE;
+    if (xPortInIsrContext()) xQueueSendFromISR(q, item, &woken); else xQueueSend(q, item, 0);
+    return woken;
+}
+static bool switch_task;                              /* of the interrupt */
 static void end_field(void *ctx, video_page_t *page) {
     (void)ctx;
     const drawn_t d = { .page = page, .seq = page->broken ? 0 : field_seq++ };
-    xQueueSend(page->broken ? q_empty : q_drawn, &d, 0);      /* as long as there are fields: it does not wait */
+    if (give(page->broken ? q_empty : q_drawn, &d)) switch_task = true;
+}
+static bool copied(async_memcpy_handle_t h, async_memcpy_event_t *e, void *arg) {
+    (void)h; (void)e;
+    video_strip_t *s = arg;
+    video_page_t *page = s->page;                     /* the strip may be taken again right after */
+    switch_task = give(q_strips, &s);
+    video_page_done(page, &to_painters);
+    return switch_task;
+}
+static void copy_strip(void *ctx, video_strip_t *s) {
+    (void)ctx;
+    uint8_t *to = s->page->image + s->first * VIDEO_LINE_BYTES;
+    if (esp_async_memcpy(dma, to, s->image, VIDEO_STRIP_BYTES, copied, s) == ESP_OK) return;
+    st.by_hand++;
+    memcpy(to, s->image, VIDEO_STRIP_BYTES);
+    (void)esp_cache_msync(to, VIDEO_STRIP_BYTES, ESP_CACHE_MSYNC_FLAG_DIR_C2M);
+    (void)copied(dma, NULL, s);
 }
 /* One part of a line, by the task of that core */
 static bool draw(unsigned core) {
@@ -106,6 +136,12 @@ static bool draw(unsigned core) {
     return true;
 }
 /* The pool is full: this core draws as well.  With nothing to take, the other core is ending the line that is missing */
+static video_strip_t *wait_strip(void *ctx) {
+    (void)ctx;
+    video_strip_t *s;
+    while (xQueueReceive(q_strips, &s, 0) != pdTRUE) if (!draw(1)) st.waits++;
+    return s;
+}
 static video_line_t *wait_slot(void *ctx) {
     (void)ctx;
     video_line_t *l;
@@ -118,7 +154,7 @@ static void put_line(void *ctx) {
     atomic_thread_fence(memory_order_seq_cst);
     if (atomic_exchange(&painter_asleep, false)) xTaskNotifyGive(painter);
 }
-static const video_out_t to_painters = { .begin = begin_field, .end = end_field, .slot = wait_slot, .put = put_line };
+static const video_out_t to_painters = { .begin = begin_field, .strip = wait_strip, .copy = copy_strip, .end = end_field, .slot = wait_slot, .put = put_line };
 
 static void start_decoder(void) {
     video_stop(video);                                /* the run before ended in the middle of a field */
@@ -178,6 +214,9 @@ static void sender_task(void *arg) {
     drawn_t d;
     for (;;) {
         xQueueReceive(q_drawn, &d, portMAX_DELAY);
+        /* it reads the picture when a strip is missing: from what the DMA wrote, not from what the cache had */
+        (void)esp_cache_msync(d.page->image, FIELD_BYTES, ESP_CACHE_MSYNC_FLAG_DIR_M2C);
+        video_page_finish(d.page);
         send_field(&d);
         xQueueSend(q_empty, &d, portMAX_DELAY);
     }
@@ -185,13 +224,28 @@ static void sender_task(void *arg) {
 
 /* ---- set up -------------------------------------------------------------- */
 static void *psram(size_t n) { return heap_caps_aligned_calloc(ALIGN, 1, n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT); }
+static void *internal(size_t n) { return heap_caps_aligned_calloc(ALIGN, 1, n, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA | MALLOC_CAP_8BIT); }
+
+static bool allocate_strips(void) {
+    if (!q_strips && !(q_strips = xQueueCreate(STRIPS, sizeof(video_strip_t *)))) return false;
+    while (uxQueueMessagesWaiting(q_strips) < STRIPS) {
+        video_strip_t *s = heap_caps_calloc(1, sizeof(*s), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        if (!s) return false;
+        if (!(s->image = internal(VIDEO_STRIP_BYTES))) { heap_caps_free(s); return false; }
+        xQueueSend(q_strips, &s, 0);
+    }
+    async_memcpy_config_t c = ASYNC_MEMCPY_DEFAULT_CONFIG();
+    c.backlog = STRIPS + 1;      /* a strip is free a little before its transfer is */
+    c.dma_burst_size = 64;
+    return dma || esp_async_memcpy_install_gdma_axi(&c, &dma) == ESP_OK;
+}
 
 static bool allocate(void) {
     static bool done;
     if (done) return true;
     if (!q_empty && !(q_empty = xQueueCreate(FIELDS, sizeof(drawn_t)))) return false;
     if (!q_drawn && !(q_drawn = xQueueCreate(FIELDS, sizeof(drawn_t)))) return false;
-    if (!ring && !(ring = psram(RING * sizeof(packet_t)))) return false;
+    if (!ring && !(ring = internal(RING * sizeof(packet_t)))) return false;
     if (!jpeg && !(jpeg = psram(JPEG_SIZE))) return false;
     if (!video && !(video = heap_caps_calloc(1, video_size(), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT))) return false;
     if (!pool) {
@@ -202,9 +256,11 @@ static bool allocate(void) {
         const drawn_t d = { .page = heap_caps_calloc(1, sizeof(video_page_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) };
         if (!d.page) return false;
         if (!(d.page->image = psram(FIELD_BYTES))) { heap_caps_free(d.page); return false; }
+        /* its zeros must not leave the cache later, over what the DMA writes */
+        (void)esp_cache_msync(d.page->image, FIELD_BYTES, ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_INVALIDATE);
         xQueueSend(q_empty, &d, 0);
     }
-    if (!jpeg_enc_engine()) return false;
+    if (!allocate_strips() || !jpeg_enc_engine()) return false;
     /* below the bridge (4), which only copies packets here, and the sender, which mostly waits; the painter, below the link (6) */
     if (!painter && xTaskCreatePinnedToCore(painter_task, "painter", 6144, NULL, 2, &painter, 0) != pdPASS) return false;
     if (!decoder && xTaskCreatePinnedToCore(decoder_task, "decoder", 6144, NULL, 3, &decoder, 1) != pdPASS) return false;
@@ -235,11 +291,12 @@ int raw_video_stats(char *s, size_t size) {
     int n = snprintf(s, size, "P4RAW packets %" PRIu32 " lost %" PRIu32 " full %" PRIu32 " backlog_max %" PRIu32 " decoder_busy %u lines %" PRIu32 " synced %" PRIu32
                     " drawn %" PRIu32 " fields %" PRIu32 " passed %" PRIu32 " sent %" PRIu32 " failed %" PRIu32 " relocks %" PRIu32 " colour %d quality %u jpeg_max_us %" PRIu32
                     " painter0 %u painter1 %u waits %" PRIu32 " packet_cycles %" PRIu32 " luma_cycles %" PRIu32 " colour_cycles %" PRIu32
-                    " parts0 %" PRIu32 " parts1 %" PRIu32,
+                    " parts0 %" PRIu32 " parts1 %" PRIu32 " by_hand %" PRIu32 " memory %u",
                     st.packets, st.lost, st.full, st.backlog_max, us > 0 ? (unsigned)(100 * st.busy_us / us) : 0, v.lines, v.synced, v.drawn, v.fields, v.passed, st.sent,
                     st.failed, v.relocks, v.colour, quality, jpeg_enc_max_us(),
                     us > 0 ? (unsigned)(100 * st.drew_us[0] / us) : 0, us > 0 ? (unsigned)(100 * st.drew_us[1] / us) : 0, st.waits,
-                    least[LEAST_FEED], least[LEAST_LUMA], least[LEAST_COLOUR], st.parts[0], st.parts[1]);
+                    least[LEAST_FEED], least[LEAST_LUMA], least[LEAST_COLOUR], st.parts[0], st.parts[1], st.by_hand,
+                    (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA));
     /* % of a core during the run, interruptions included */
     for (unsigned k = 0; k < TASKS; k++) n += snprintf(s + n, size - (size_t)n, " cpu_%s %u", task_name[k], us > 0 ? (unsigned)(100ull * (task_time(k) - task_t0[k]) / (uint64_t)us) : 0);
     return n + snprintf(s + n, size - (size_t)n, "\n");

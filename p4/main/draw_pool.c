@@ -21,9 +21,9 @@ void draw_pool_put(draw_pool_t *p) {
 }
 
 static void part_done(draw_pool_t *p, uint32_t at) {
-    video_page_t *page = p->line[at % DRAW_LINES].page;             /* the slot may be filled again right after */
+    video_strip_t *strip = p->line[at % DRAW_LINES].strip;          /* the slot may be filled again right after */
     atomic_fetch_sub_explicit(&p->left[at % DRAW_LINES], 1, memory_order_release);
-    video_page_done(page, p->out);
+    video_strip_done(strip, p->out);
 }
 
 static bool work_colour(draw_pool_t *p) {

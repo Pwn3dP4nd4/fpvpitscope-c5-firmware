@@ -182,7 +182,7 @@ class Jpeg(unittest.TestCase):
 
 
 def vfj_colour(seq, data=b'\xff\xd8 in colour \xff\xd9'):
-    return f'VFJ {seq} 5000 240 528 0 {zlib.crc32(data):08x} 60 {seq} {12 + 2 * (seq % 2)} -2100 350 {len(data)}\n'.encode() + data
+    return f'VFJ {seq} 5000 240 544 0 {zlib.crc32(data):08x} 60 {seq} {12 + 2 * (seq % 2)} -2100 350 {len(data)}\n'.encode() + data
 
 
 class Raw(unittest.TestCase):
