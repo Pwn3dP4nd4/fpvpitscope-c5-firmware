@@ -109,7 +109,16 @@ La idea de los códigos de 8 bits a 10 MS/s es del modo «m2» de los experiment
 
 ### En H.264 (`P4H264`)
 
-**Sin probar en la placa** (puente 0.7.0). El P4 comprime los mismos campos con su periférico H.264 en vez del JPEG. Cada campo de
+**Probado en la 1V3 el 2026-12-31** (puente 0.7.0, NTSC, VTX en R6), por un USB que daba 0,91 MB/s, sin perder paquetes entre los
+chips. El de 850 kB/s no se midió, porque no cabía:
+
+| Modo | Campos/s | MB/s | Paquetes que el decodificador no pudo tomar | Imagen |
+|---|---|---|---|---|
+| `h264-400` | 38,2 | 0,41 | 589 de 48655 (1,2 %) | Buena |
+| `h264-220` | 41,0 | 0,23 | 154 de 48799 (0,3 %) | Buena, algo más suave |
+| `jpeg-220` | 39,7 | 0,25 | 22 de 48700 | A bloques, casi sin color |
+
+Un campo tarda como mucho 3 ms. Quedan libres 10,7 kB de memoria interna para DMA, de 95,8: poco margen. El P4 comprime los mismos campos con su periférico H.264 en vez del JPEG. Cada campo de
 la imagen va en su propio flujo, y cada uno se predice del suyo: en uno solo, la media línea que los separa costaba entre un 20 y un
 50 % más (simulado con x264 y campos grabados con la placa). En esa simulación, con unos 0,27 MB/s se ve como el JPEG con cerca del
 doble de datos; con 0,8 MB/s apenas gana, porque la mayor parte es el ruido de la señal analógica. No da más imágenes
