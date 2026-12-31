@@ -70,7 +70,8 @@ ciclos por muestra de 6, pero el P4 solo dibujaba 7 campos por segundo con un n�
 núcleos, dio 28 y 30 campos por segundo, pero perdía un 8 % de los paquetes: el P4 tardaba demasiado en volver a leer al C5.
 El 0.5.1 aún perdía un 3 %, sin ir más rápido: cada
 núcleo esperaba unos 600 ciclos por cada 64 bytes de la PSRAM. El 0.6.0 trabaja en memoria interna y deja la copia a la PSRAM
-al DMA: **está sin probar en la placa**. El C5 no hace líneas: manda la
+al DMA: **probado el 2026-12-31**, ningún paquete perdido entre los chips; en `color-detalle`, 30 campos por segundo con
+calidad 60, lo que cabe por J1; en `color-fluido`, 38 con calidad 20, lo que da de sí el decodificador. El C5 no hace líneas: manda la
 fase de la señal cada 0,1 µs (un byte, 10,1 MB/s por SDIO) y el P4 decodifica PAL o NTSC **en color, a 544 px y con todas las
 líneas**. Un campo sale en JPEG de 544 x 240 (NTSC) o 544 x 288 (PAL): un
 punto por muestra, así que más ancho no daría más detalle. Graba los dos chips y hace la prueba entera:
