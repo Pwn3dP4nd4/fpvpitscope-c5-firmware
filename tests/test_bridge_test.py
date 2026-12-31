@@ -185,7 +185,7 @@ def vfj_colour(seq, data=b'\xff\xd8 in colour \xff\xd9'):
     return f'VFJ {seq} 5000 240 544 0 {zlib.crc32(data):08x} 60 {seq} {12 + 2 * (seq % 2)} -2100 350 {len(data)}\n'.encode() + data
 
 
-class Raw(unittest.TestCase):
+class RawBridge:
     def bridge(self, lost=0, right='102'):
         port = FakeBridge(b'jtag')
         answer = port.answer
@@ -215,6 +215,8 @@ class Raw(unittest.TestCase):
         self.enterContext(mock.patch.object(bt.subprocess, 'run', lambda *a, **k: mock.Mock(returncode=0)))
         return port
 
+
+class Raw(RawBridge, unittest.TestCase):
     def run_it(self, port):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
@@ -264,6 +266,69 @@ class Raw(unittest.TestCase):
     def test_an_old_c5_says_to_flash(self):
         with self.assertRaisesRegex(bt.TestError, '-Flash'):
             self.run_it(FakeBridge(b'jtag'))
+
+
+def vfh(seq):
+    """Two streams: a whole picture of each one first"""
+    data = f'field {seq};'.encode()
+    state = 12 + 2 * (seq % 2) + 16 * (seq < 2)
+    return f'VFH {seq} 5000 240 544 0 {zlib.crc32(data):08x} 36 {seq} {state} -2100 350 {len(data)}\n'.encode() + data
+
+
+class H264(RawBridge, unittest.TestCase):
+    def bridge(self, usb_blocks=50, colours=3, **more):
+        port = super().bridge(**more)
+        answer = port.answer
+
+        def reply(line):
+            if line.startswith('P4H264'):
+                port.h264 = True
+            if line.startswith('P4RAW '):
+                port.h264 = False
+            if line == 'P4BARS 102 h264':
+                return vfh(0) + b'\nOK\n'
+            if line.startswith('P4USB'):
+                return b'OK P4USB\n' + b''.join(map(block, range(usb_blocks))) + f'END P4USB blocks {usb_blocks} size 4096 us 200000 limit\n'.encode()
+            if line == 'VFMRAW' and port.h264:
+                port.raw = True
+                return b'OK VFMRAW 2048 16 4\n' + b''.join(map(vfh, range(8)))
+            return answer(line)
+        port.answer = reply
+        self.enterContext(mock.patch.object(bt, 'bars_error', lambda picture, kind: colours))
+        return port
+
+    def run_it(self, port):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        return bt.run_h264(port, 5843, 0.05, Path(self.temp.name), log=lambda s: None)
+
+    def modes(self, port):
+        return [c for c in port.asked if c.startswith(('P4H264', 'P4RAW '))]
+
+    def test_records_h264_and_jpeg_with_the_same_bytes(self):
+        port = self.bridge()
+        self.assertEqual(self.run_it(port), [])
+        self.assertEqual(self.modes(port), ['P4H264 850 36 102', 'P4H264 400 40 102', 'P4H264 220 44 102', 'P4RAW 850 60 102', 'P4RAW 220 5 102', 'P4RAW 0 0 102'])
+
+    def test_each_field_of_a_frame_goes_to_its_stream(self):
+        self.run_it(self.bridge())
+        self.assertEqual([(Path(self.temp.name) / f'color-h264-850-{k}.h264').read_bytes() for k in (1, 2)],
+                         [b'field 0;field 2;field 4;field 6;', b'field 1;field 3;field 5;field 7;'])
+
+    def test_a_slow_port_only_gets_what_fits(self):
+        port = self.bridge(usb_blocks=14)                         # 0.29 MB/s
+        self.assertEqual(self.run_it(port), [])
+        self.assertEqual(self.modes(port), ['P4H264 220 44 102', 'P4RAW 220 5 102', 'P4RAW 0 0 102'])
+
+    def test_wrong_colours_are_told(self):
+        self.assertIn('colours', self.run_it(self.bridge(colours=200))[0])
+
+    def test_an_old_p4_says_to_flash(self):
+        port = self.bridge()
+        answer = port.answer
+        port.answer = lambda line: b'ERR p4_command\n' if line.startswith('P4BARS') else answer(line)
+        with self.assertRaisesRegex(bt.TestError, '-Flash'):
+            self.run_it(port)
 
 
 class FakeBridge:

@@ -9,6 +9,7 @@ the speed of the USB alone, and then the 256 px video of the C5, checking the CR
   python tools/bridge_test.py --port COM14 --compressed    the compressed video (VFMZ) by the full speed USB, with a picture of each mode
   python tools/bridge_test.py --port COM14 --jpeg          256 px compressed by the P4 (P4JPEG), with its video
   python tools/bridge_test.py --port COM14 --raw           544 px in colour decoded by the P4 (VFMRAW), next to --jpeg
+  python tools/bridge_test.py --port COM14 --h264          the same in H.264 with less and less bytes, next to JPEG
 """
 import argparse
 import re
@@ -93,7 +94,7 @@ def check_video(data):
                 overruns=int(words[5]), lines_c5=int(words[7]), dropped_rate=int(words[8]), why=words[-1], records=records)
 
 
-VFJ = re.compile(rb'VFJ (\d+) \d+ (\d+) \d+ (\d+) ([0-9a-f]{8}) (\d+) \d+ (\d+) -?\d+ -?\d+ (\d+)\n')            # p4/main/picture.h
+VFJ = re.compile(rb'VF[JH] (\d+) \d+ (\d+) \d+ (\d+) ([0-9a-f]{8}) (\d+) \d+ (\d+) -?\d+ -?\d+ (\d+)\n')            # p4/main/picture.h
 
 
 def check_fields(data, run=b'VFM'):
@@ -105,8 +106,7 @@ def check_fields(data, run=b'VFM'):
     while at < end_at:
         m = VFJ.match(data, at)
         if not m:
-            n = data.find(b'VFJ ', at + 1, end_at)
-            n = end_at if n < 0 else n
+            n = min((k for k in (data.find(b'VFJ ', at + 1, end_at), data.find(b'VFH ', at + 1, end_at)) if k >= 0), default=end_at)
             stray, at = stray + n - at, n
             continue
         seq, n_rows, n_missing, crc, q, state, size = int(m[1]), int(m[2]), int(m[3]), int(m[4], 16), *map(int, m.groups()[4:])
@@ -326,11 +326,17 @@ BAR_COLOURS = ((191, 191, 191), (191, 191, 0), (0, 191, 191), (0, 191, 0), (191,
 RAW_PX = 544                          # one per 0.1 us (p4/main/video.h)
 RAW_MODES = (('detalle', 60), ('fluido', 5))          # lowest JPEG quality: above it fields are skipped to fit
 FFMPEG_TIMEOUT = 60
+# --h264: (name, kB/s, largest QP): what fits in a good port and in a slow one; JPEG with the same bytes, to compare
+H264_MODES = (('h264-850', 850, 36), ('h264-400', 400, 40), ('h264-220', 220, 44))
+JPEG_MODES = (('jpeg-850', 850, 60), ('jpeg-220', 220, 5))
+USB_SHARE = 0.9                       # of what the USB gives alone
+KEY = 16                              # state of a field in H.264: a whole picture
+FULL_RANGE = 'scale=in_range=pc:out_range=pc:in_color_matrix=bt601'          # the stream does not say it
 
 
-def bars_error(picture_):
-    """How far the bars of a JPEG are from what they should be: the worst difference of a component"""
-    r = subprocess.run([shutil.which('ffmpeg'), '-loglevel', 'error', '-f', 'mjpeg', '-i', '-', '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'],
+def bars_error(picture_, kind='mjpeg'):
+    """How far the bars of a picture are from what they should be: the worst difference of a component"""
+    r = subprocess.run([shutil.which('ffmpeg'), '-loglevel', 'error', '-f', kind, '-i', '-', '-frames:v', '1', *(['-vf', FULL_RANGE] if kind == 'h264' else []), '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'],
                        input=picture_, capture_output=True, timeout=FFMPEG_TIMEOUT)
     if len(r.stdout) != RAW_PX * 240 * 3:
         return 255
@@ -369,8 +375,9 @@ def speed(f):
             f"core 0: link {f['cpu_link']} %, painter {f['cpu_painter']} %; core 1: bridge {f['cpu_bridge']} %, decoder {f['cpu_decoder']} %, sender {f['cpu_sender']} %")
 
 
-def record_raw(h, name, quality, order, seconds, out, log):
-    h.ask(f'P4RAW {COMPRESSED_KBPS} {quality} {order}')
+def record_raw(h, name, mode, seconds, out, log):
+    """mode: the order for the P4, P4RAW or P4H264"""
+    h.ask(mode)
     h.port.reset_input_buffer()
     h.port.write(b'VFMRAW\n')
     data = h.collect(b'END VFMRAW', seconds + 8, stop_after=seconds)
@@ -379,7 +386,11 @@ def record_raw(h, name, quality, order, seconds, out, log):
     n = len(v['fields'])
     log(f"{name}: {n / seconds:.1f} fields/s, {100 * (1 - v['rows_missing'] / max(1, v['rows'])):.1f} % of their lines, "
         f"{sum(len(p) for _, p in v['fields']) / seconds / 1e6:.2f} MB/s, quality {v['quality']:.0f}, {v['bad']} bad and {v['missing']} missing fields, {v['stray']} stray bytes")
-    if n:
+    if n and mode.startswith('P4H264'):
+        sizes = [[len(p) for s, p in v['fields'] if bool(s & KEY) == key] for key in (True, False)]
+        log('  ' + ', '.join(f'{len(k)} {what} of {sum(k) / max(1, len(k)) / 1000:.1f} kB' for k, what in zip(sizes, ('whole pictures', 'predicted'))))
+        save_h264(Path(out), v['fields'], log, f'color-{name}', seconds)
+    elif n:
         save_fields(Path(out), v['fields'], log, f'color-{name}', seconds)
     h.drain()
     p4, c5 = h.ask('P4RAW?', 'P4RAW'), h.ask('PSTAT?', 'PSTAT')
@@ -410,12 +421,75 @@ def run_raw(port, freq, seconds, out, log=print):
         h.ask(command)
     for name, quality in RAW_MODES:
         try:
-            found += record_raw(h, name, quality, order, seconds, out, log)
+            found += record_raw(h, name, f'P4RAW {COMPRESSED_KBPS} {quality} {order}', seconds, out, log)
         except TestError as e:
             found.append(f'{name}: {e}')
             log(found[-1])
     h.ask(f'P4RAW 0 0 {order}')
     return found + run_jpeg(port, freq, seconds, out, log)
+
+
+def run_h264(port, freq, seconds, out, log=print):
+    """The video of --raw in H.264 and in JPEG, with the bytes that fit in this USB port.  Returns what is wrong."""
+    h, usb = start(port, log)
+    rate = usb_alone(h, 1)['MBps'] * 1000
+    log(f'USB {usb}: {rate:.0f} kB/s')
+    if 'VFMRAW' not in h.ask('CAPS', 'CAPS').split():
+        raise TestError('the C5 does not know VFMRAW: run it with -Flash')
+    order, found = 'P4BARS 102 h264', []
+    h.port.reset_input_buffer()
+    h.port.write(f'{order}\n'.encode())
+    data = h.collect(b'\nOK', 3)
+    m = VFJ.search(data)
+    if not m:
+        raise TestError(f'{order} -> {data[:60]!r}; if the P4 is not up to date, run it with -Flash')
+    bars = data[m.end():m.end() + int(m[7])]
+    (Path(out) / 'barras.h264').write_bytes(bars)
+    if shutil.which('ffmpeg'):
+        error = bars_error(bars, 'h264')
+        log(f'bars in H.264: off by {error}')
+        if error >= 40:
+            found.append(f'the colours of H.264 are not right: off by {error}')
+    for command in (f'FREQ {freq - LO_BELOW_MHZ}', f'GAIN MANUAL {GAIN}'):
+        h.ask(command)
+    modes = [(n, k, f'P4H264 {k} {q} 102') for n, k, q in H264_MODES] + [(n, k, f'P4RAW {k} {q} 102') for n, k, q in JPEG_MODES]
+    for name, kBps, mode in modes:
+        if kBps > USB_SHARE * rate:
+            log(f'{name}: it does not fit in this USB port')
+            continue
+        try:
+            found += record_raw(h, name, mode, seconds, out, log)
+        except TestError as e:
+            found.append(f'{name}: {e}')
+            log(found[-1])
+    for command in ('P4RAW 0 0 102', 'GAIN HARDWARE'):
+        h.ask(command)
+    return found
+
+
+def save_h264(out, fields_, log, name, seconds):
+    """The two streams as they came and, with ffmpeg, a video of the fields in turns and a picture of the last two woven"""
+    first = next((k for k, (s, _) in enumerate(fields_) if s & KEY and not s & 2), None)
+    if first is None:
+        log('  no whole picture to start from')
+        return
+    streams = [out / f'{name}-{k + 1}.h264' for k in range(2)]
+    for k, path in enumerate(streams):
+        path.write_bytes(b''.join(p for s, p in fields_[first:] if bool(s & 2) == bool(k)))
+    log(f'  streams: {streams[0]}, {streams[1]}')
+    ffmpeg = shutil.which('ffmpeg')
+    if not ffmpeg:
+        return
+    size = '640:480' if fields_[first][0] & 4 else '768:576'
+    rate = len(fields_) / seconds / 2
+    # each stream has half of the fields: they take turns, the second ones half a frame later
+    turns = '[0:v]setpts=2*N/FR/2/TB[a];[1:v]setpts=(2*N+1)/FR/2/TB[b];[a][b]interleave'.replace('FR', f'{rate:.3f}')
+    files = ((f'{name}.mp4', f'{turns},scale={size}:flags=bilinear:in_range=pc:out_range=tv:in_color_matrix=bt601,format=yuv420p', ['-r', f'{2 * rate:.3f}', '-crf', '16']),
+             (f'{name}.png', f'{turns},weave,scale={size}:in_range=pc:out_range=pc:in_color_matrix=bt601,format=rgb24', ['-update', '1']))
+    for file, how, more in files:
+        r = subprocess.run([ffmpeg, '-y', '-loglevel', 'error', '-f', 'h264', '-i', str(streams[0]), '-f', 'h264', '-i', str(streams[1]),
+                            '-filter_complex', how, *more, str(out / file)], capture_output=True)
+        log(f'  {out / file}' if not r.returncode else f"  {file}: {r.stderr.decode(errors='replace').strip()[:200]}")
 
 
 def save_fields(out, fields_, log, name='jpeg-256', seconds=None):
@@ -507,6 +581,7 @@ def main():
     p.add_argument('--compressed', action='store_true', help='compare the plain and the compressed video')
     p.add_argument('--jpeg', action='store_true', help='256 px compressed by the P4')
     p.add_argument('--raw', action='store_true', help='544 px in colour decoded by the P4, and --jpeg to compare')
+    p.add_argument('--h264', action='store_true', help='the video of --raw in H.264, and in JPEG to compare')
     p.add_argument('--out', help='also write the results to this file')
     a = p.parse_args()
     import serial                          # pyserial, part of the ESP-IDF environment
@@ -524,7 +599,9 @@ def main():
             port.set_buffer_size(rx_size=1 << 20)
         try:
             folder = Path(a.out).parent if a.out else Path('.')
-            if a.raw:
+            if a.h264:
+                found = run_h264(port, a.freq, a.seconds, folder, log)
+            elif a.raw:
                 found = run_raw(port, a.freq, a.seconds, folder, log)
             elif a.jpeg:
                 found = run_jpeg(port, a.freq, a.seconds, folder, log)

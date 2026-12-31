@@ -107,6 +107,30 @@ Antes comprime unas barras de color conocidas para averiguar en qué orden toma 
 Los campos salen como `VFJ`, con 8 más en el estado: en color, con el negro en 0 y el blanco en 255. Usa la PSRAM del módulo.
 La idea de los códigos de 8 bits a 10 MS/s es del modo «m2» de los experimentos de ESPsoup con el P4; el código es propio.
 
+### En H.264 (`P4H264`)
+
+**Sin probar en la placa** (puente 0.7.0). El P4 comprime los mismos campos con su periférico H.264 en vez del JPEG. Cada campo de
+la imagen va en su propio flujo, y cada uno se predice del suyo: en uno solo, la media línea que los separa costaba entre un 20 y un
+50 % más (simulado con x264 y campos grabados con la placa). En esa simulación, con unos 0,27 MB/s se ve como el JPEG con cerca del
+doble de datos; con 0,8 MB/s apenas gana, porque la mayor parte es el ruido de la señal analógica. No da más imágenes
+por segundo: ahí el límite es el decodificador.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File G:\DRONE\pitscope-c5-firmware\tools\bridge_test.ps1 -Flash -H264 -Freq 5843
+```
+
+Graba `h264-850`, `h264-400` y `h264-220` (kB/s) y, para comparar, `jpeg-850` y `jpeg-220`; lo que no cabe en el puerto USB se
+salta. Así también sirve en los puertos del PC que solo dan 0,27 MB/s.
+
+| Orden | Quién | Qué hace |
+|---|---|---|
+| `P4H264 <kB/s> <QP máximo> <yuv>` | P4 | Como `P4RAW`, en H.264; `yuv` ha de ser `102`. `P4RAW 0 0` lo quita y devuelve sus 82 kB de memoria interna |
+| `P4BARS <yuv> h264` | P4 | Las barras, en H.264 |
+
+Los campos salen como `VFH`, igual que `VFJ` pero con el QP máximo en lugar de la calidad y con 16 más en el estado si es una imagen
+entera; hay una cada 15 en cada flujo. Tras perder un campo, el flujo no vale hasta la siguiente. El flujo no dice que el negro es 0
+y el blanco 255: quien lo decodifique lo ha de saber. `h264_max_us` de `P4RAW?`: lo que más ha tardado un campo.
+
 ## Resultados
 
 `-DryRun` solo enseña lo que haría. No graba si faltan las copias de fábrica. Los resultados quedan en `medidas\<fecha>-puente`.
