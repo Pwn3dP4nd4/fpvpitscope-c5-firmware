@@ -98,6 +98,10 @@ typedef struct {
     uint32_t blocks, lines, l_sync, l_fly, l_out, l_drop_rate, l_drop_cut, l_vbi, vsyncs, relocks, acq;
     uint32_t l_drop_cpu; uint16_t sfrac, sacc;   /* sfrac/256 of the lines are sliced (caller's CPU governor; the rest: drop_cpu), spread evenly */
     uint64_t cyc_disc, cyc_sync, cyc_slice, cyc_color, samples;
+#ifdef VF_LINE_HOOK
+    /* the line logic alone (the P4, p4/main/video.c): every line goes here instead of to the slicer; e as in vc_line */
+    void (*line_fn)(void *ctx, int64_t e, unsigned flags, unsigned lineno, unsigned field); void *line_ctx;
+#endif
 } vf_t;
 
 static const int32_t VF_T16[3] = {0, 320 << 16, 20826457};            /* PAL 64 us, NTSC 63.5556 us (Q16 bins) */
@@ -953,6 +957,10 @@ static unsigned DM_ATTR vf_lines(vf_t *s, unsigned nb, int64_t t0_16, uint8_t *o
         if (s->sel & VF_SEL_FULL) flags |= VF_F_FULL;
         s->lines++;
         int64_t a0 = e + act0;
+#ifdef VF_LINE_HOOK
+        if (s->line_fn) s->line_fn(s->line_ctx, e, flags, s->vlocked ? s->lineno : 0, s->fieldcnt);
+        else
+#endif
         if (a0 < 0 || a0 + actL > nb16) s->l_drop_cut++;
         else if ((s->sel & VF_SEL_NOVBI) && (flags & VF_F_VBI)) s->l_vbi++;
         else if (vf_shed(s)) s->l_drop_cpu++;           /* (its budget share goes to the sliced lines: VFMZ q, above) */
