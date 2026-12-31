@@ -7,7 +7,7 @@
  *   video_host field <pal|ntsc> key=value...       prints the fields, writes the last pair of them to out=
  *     ms=, snr= (dB in 40 MHz), off= (Hz, carrier at blanking), dev= (Hz per volt), ppm=, lose= (every how many packets
  *     one is lost), pol=-1, pass= (fields let pass between those drawn), out= (raw YUYV of both fields)
- *     threads= (how many draw the lines, draw_pool.h; 0: the decoder itself)
+ *     threads= (how many draw the lines, draw_pool.h, besides the decoder when they fall behind; 0: only it)
  *   video_host bars <y> <u> <v>                    the bars of video_bars, one field, on stdout
  * The picture: colour bars on the top 45 %, then a white bar 0.4 us wide and black/white stripes of 1.25 MHz, then six
  * grey steps. */
@@ -103,7 +103,7 @@ static void end(void *ctx, video_page_t *p) {
     }
     taken[p - page] = false;
 }
-static video_line_t *slot(void *ctx) { (void)ctx; video_line_t *l; while (!(l = draw_pool_slot(&pool))) sched_yield(); return l; }
+static video_line_t *slot(void *ctx) { (void)ctx; video_line_t *l; while (!(l = draw_pool_slot(&pool))) if (!draw_pool_work(&pool)) sched_yield(); return l; }
 static void put(void *ctx) { (void)ctx; draw_pool_put(&pool); }
 static void *painter(void *arg) { (void)arg; for (;;) { const bool last = over; if (!draw_pool_work(&pool)) { if (last) return NULL; sched_yield(); } } }
 

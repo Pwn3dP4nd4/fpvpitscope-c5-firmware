@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * Copyright (C) 2026 pitscope-c5 contributors
  *
- * The lines waiting to be drawn, between the task that finds them (one) and those that draw them (one per core).  Each
+ * The lines waiting to be drawn, between the task that finds them and those that draw them (another, and the
+ * same one when it can go no further).  Each
  * line has two parts: the luma can be drawn by anybody in any order; the colour needs that of the line above, so
  * only one at a time draws it, in order.  Whoever is free takes what there is.
  * Plain C11, without waiting: who calls sleeps when there is nothing to do.  Tested with threads (tests/video_host.c). */

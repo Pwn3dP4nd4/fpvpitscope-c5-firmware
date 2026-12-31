@@ -34,12 +34,14 @@
 #include "sdio_test_proto.h"
 #include "usb_port.h"
 
-#define BRIDGE_VERSION "0.5.0"
+#define BRIDGE_VERSION "0.5.1"
 #define LINK_KHZ 40000u          /* measured without errors; the video needs 4.2 MB/s and this gives 11.9 */
 #define RD_SIZE 32768u
 #define RD_BUFS 4u
 #define TO_C5_SIZE 2048u
 #define ERRORS_MAX 100u          /* failed reads in a row, 1 ms each: the C5 has restarted */
+#define NAP_US 100               /* while drawing.  The C5 shows its next buffers only when the last ones have been read: with 1 ms of
+                                    pause its 16 buffers (3.2 ms) did not last and 8 % of the packets were lost */
 #define QUIET_US 1000000         /* after this long without data the C5 is asked every tick, not all the time */
 
 typedef struct { uint8_t *buf; size_t n; } piece_t;
@@ -58,6 +60,13 @@ static picture_t picture;
 static char command[BR_LINE_MAX];             /* waiting for the end of the frame that is passing */
 
 /* ---- link task, core 0 --------------------------------------------------- */
+static TaskHandle_t link_handle;
+static esp_timer_handle_t nap_timer;
+static void nap_over(void *arg) { (void)arg; xTaskNotifyGive(link_handle); }
+/* Less than a tick, for the painter of this core */
+static void nap(void) {
+    if (esp_timer_start_once(nap_timer, NAP_US) == ESP_OK) ulTaskNotifyTake(pdTRUE, 2);
+}
 static void link_up(bool reset) {
     static const c5_link_cfg_t cfg = { .khz = LINK_KHZ, .phase = C5_LINK_FAST_PHASE };
     esp_err_t e;
@@ -81,6 +90,9 @@ static void link_task(void *arg) {
     piece_t p = {0};
     unsigned errors = 0;
     int64_t busy = 0;
+    const esp_timer_create_args_t t = { .callback = nap_over, .name = "nap" };
+    link_handle = xTaskGetCurrentTaskHandle();
+    ESP_ERROR_CHECK(esp_timer_create(&t, &nap_timer));
     link_up(true);
     for (;;) {
         if (reopen || errors >= ERRORS_MAX) { const bool reset = reopen; reopen = false; link_up(reset); errors = 0; }
@@ -88,7 +100,7 @@ static void link_task(void *arg) {
         if (send_to_c5()) busy = now;
         if (!p.buf) xQueueReceive(q_free, &p, portMAX_DELAY);     /* the host does not read: the C5 has to wait */
         const esp_err_t e = c5_link_read(p.buf, RD_SIZE, &p.n);
-        if (e == ESP_ERR_NOT_FOUND) { errors = 0; if (drawing || now - busy > QUIET_US) vTaskDelay(1); continue; }
+        if (e == ESP_ERR_NOT_FOUND) { errors = 0; if (now - busy > QUIET_US) vTaskDelay(1); else if (drawing) nap(); continue; }
         if (e != ESP_OK) { io_err++; errors++; vTaskDelay(1); continue; }
         errors = 0; busy = now;
         xQueueSend(q_full, &p, portMAX_DELAY);
@@ -199,7 +211,7 @@ static void bars(const char *order) {
 }
 
 static void run_command(void) {
-    unsigned n, q; char x, how[8], s[512];
+    unsigned n, q; char x, how[8], s[640];
     if (!strcmp(command, "P4?")) {
         snprintf(s, sizeof(s), "P4 " BRIDGE_VERSION " usb %s caps P4JPEG P4RAW link_khz %d opened %u ioerr %u frames %" PRIu32 " bad %" PRIu32 " dropped %" PRIu64
                  " jpeg_failed %" PRIu32 " jpeg_quality %u jpeg_max_us %" PRIu32 "\n",

@@ -67,7 +67,8 @@ powershell -ExecutionPolicy Bypass -File G:\DRONE\pitscope-c5-firmware\tools\bri
 
 **Probado en la 1V3 el 2026-12-31** (NTSC, VTX en R6) con el puente 0.4.0: buena imagen, ningún paquete perdido, el C5 a 3,4
 ciclos por muestra de 6, pero el P4 solo dibujaba 7 campos por segundo con un núcleo. El 0.5.0, más ligero y con los dos
-núcleos, **está sin probar en la placa**. El C5 no hace líneas: manda la
+núcleos, dio 28 y 30 campos por segundo, pero perdía un 8 % de los paquetes: el P4 tardaba demasiado en volver a leer al C5.
+El 0.5.1 lo corrige y **está sin probar en la placa**. El C5 no hace líneas: manda la
 fase de la señal cada 0,1 µs (un byte, 10,1 MB/s por SDIO) y el P4 decodifica PAL o NTSC **en color, a 528 px y con todas las
 líneas**. Un campo sale en JPEG de 528 x 240 (NTSC) o 528 x 288 (PAL): un
 punto por muestra, así que más ancho no daría más detalle. Graba los dos chips y hace la prueba entera:
@@ -88,8 +89,8 @@ Antes comprime unas barras de color conocidas para averiguar en qué orden toma 
 - `lost`, `full` y `overruns`: a cero. `lost`, paquetes perdidos entre los chips; `full`, los que el decodificador no pudo tomar;
   `overruns`, capturas que el C5 no pudo atender.
 - `cpb` del C5: ciclos por muestra, de los 6 que hay. Por encima de unos 5,5 no hay margen.
-- `decoder_busy`: % del tiempo que hay señal por buscar (incluye las pausas por otras tareas); `painter0` y `painter1`, % que
-  cada núcleo pasa dibujando. `packet_cycles`, `luma_cycles` y `colour_cycles`: lo mínimo que tarda cada parte, sin interrupciones.
+- `decoder_busy`: % del tiempo que hay señal por buscar (incluye las pausas por otras tareas); `cpu_*`: % de un
+  núcleo que usa cada tarea. `packet_cycles`, `luma_cycles` y `colour_cycles`: lo mínimo que tarda cada parte, sin interrupciones.
   Una línea dura unos 25400 ciclos de cada núcleo.
 - `passed`: campos que no se dibujaron porque no cabían por el USB o no daba tiempo.
 

@@ -35,21 +35,36 @@ static uint8_t *jpeg;
 static raw_video_cfg_t cfg;
 static raw_video_send_t send_fn;
 static draw_pool_t *pool;
-static struct { TaskHandle_t task; _Atomic bool asleep; } painter[2];       /* one per core */
+static TaskHandle_t painter; static _Atomic bool painter_asleep;            /* on core 0; the decoder draws on core 1 */
 static bool frame_on;
 static uint32_t field_seq;
 static volatile unsigned quality;
 /* of the last run */
-static struct { uint32_t packets, lost, full, backlog_max, sent, failed, waits; int64_t t0, t1, busy_us, drew_us[2]; } st;
+static struct { uint32_t packets, lost, full, backlog_max, sent, failed, waits; int64_t t0, t1, busy_us, drew_us[2]; uint32_t parts[2]; } st;
 static uint32_t least[4];         /* cycles of each work without interruptions: LEAST_* */
 enum { LEAST_FEED, LEAST_LUMA = DRAW_LUMA, LEAST_COLOUR = DRAW_COLOUR };
 static uint32_t next_seq; static bool restart;    /* a new run whose first packet has not entered the ring */
+
+/* ---- time of each task --------------------------------------------------- */
+static const char *const task_name[] = { "link", "bridge", "decoder", "sender", "painter" };
+#define TASKS (sizeof(task_name) / sizeof(task_name[0]))
+static uint32_t task_t0[TASKS];            /* us; the counter may wrap */
+static uint32_t task_time(unsigned k) {
+    const TaskHandle_t t = xTaskGetHandle(task_name[k]);
+    TaskStatus_t i = {0};
+    if (t) vTaskGetInfo(t, &i, pdFALSE, eRunning);         /* a state given: it does not look for it */
+    return (uint32_t)i.ulRunTimeCounter;
+}
 
 /* ---- packets, from the bridge task --------------------------------------- */
 void raw_video_packet(void *ctx, const phase_hdr_t *h, const uint8_t *codes) {
     (void)ctx;
     const int64_t now = esp_timer_get_time();
-    if (h->seq < next_seq || !next_seq) { memset(&st, 0, sizeof(st)); st.t0 = now; next_seq = 0; restart = true; }
+    if (h->seq < next_seq || !next_seq) {
+        memset(&st, 0, sizeof(st));
+        st.t0 = now; next_seq = 0; restart = true;
+        for (unsigned k = 0; k < TASKS; k++) task_t0[k] = task_time(k);
+    }
     st.packets++; st.lost += h->seq - next_seq; st.t1 = now;
     next_seq = h->seq + 1;
     const uint32_t in = atomic_load_explicit(&ring_in, memory_order_relaxed), used = in - atomic_load_explicit(&ring_out, memory_order_acquire);
@@ -79,17 +94,29 @@ static void end_field(void *ctx, video_page_t *page) {
     const drawn_t d = { .page = page, .seq = page->broken ? 0 : field_seq++ };
     xQueueSend(page->broken ? q_empty : q_drawn, &d, 0);      /* as long as there are fields: it does not wait */
 }
+/* One part of a line, by the task of that core */
+static bool draw(unsigned core) {
+    const int64_t t0 = esp_timer_get_time();
+    const uint32_t c0 = esp_cpu_get_cycle_count();
+    const draw_part_t part = draw_pool_work(pool);
+    if (part == DRAW_NOTHING) return false;
+    keep_least(part, esp_cpu_get_cycle_count() - c0);
+    st.drew_us[core] += esp_timer_get_time() - t0;
+    st.parts[core]++;
+    return true;
+}
+/* The pool is full: this core draws as well.  With nothing to take, the other core is ending the line that is missing */
 static video_line_t *wait_slot(void *ctx) {
     (void)ctx;
     video_line_t *l;
-    for (; !(l = draw_pool_slot(pool)); st.waits++) vTaskDelay(1);    /* half of the pool is drawn meanwhile */
+    while (!(l = draw_pool_slot(pool))) if (!draw(1)) st.waits++;
     return l;
 }
 static void put_line(void *ctx) {
     (void)ctx;
     draw_pool_put(pool);
     atomic_thread_fence(memory_order_seq_cst);
-    for (unsigned k = 0; k < 2; k++) if (atomic_exchange(&painter[k].asleep, false)) xTaskNotifyGive(painter[k].task);
+    if (atomic_exchange(&painter_asleep, false)) xTaskNotifyGive(painter);
 }
 static const video_out_t to_painters = { .begin = begin_field, .end = end_field, .slot = wait_slot, .put = put_line };
 
@@ -104,7 +131,10 @@ static void decoder_task(void *arg) {
     (void)arg;
     for (;;) {
         const uint32_t out = atomic_load_explicit(&ring_out, memory_order_relaxed);
-        if (out == atomic_load_explicit(&ring_in, memory_order_acquire)) { ulTaskNotifyTake(pdTRUE, portMAX_DELAY); continue; }
+        if (out == atomic_load_explicit(&ring_in, memory_order_acquire)) {
+            if (!draw(1)) ulTaskNotifyTake(pdTRUE, portMAX_DELAY);      /* what is left, the other core has it in hand */
+            continue;
+        }
         const packet_t *p = &ring[out % RING];
         const int64_t t0 = esp_timer_get_time();
         if (p->first) start_decoder();
@@ -116,18 +146,12 @@ static void decoder_task(void *arg) {
     }
 }
 
-/* ---- painter tasks, one per core ----------------------------------------- */
+/* ---- painter task, core 0 ------------------------------------------------ */
 static void painter_task(void *arg) {
-    const unsigned me = (unsigned)(uintptr_t)arg;
+    (void)arg;
     for (;;) {
-        const int64_t t0 = esp_timer_get_time();
-        const uint32_t c0 = esp_cpu_get_cycle_count();
-        const draw_part_t part = draw_pool_work(pool);
-        if (part != DRAW_NOTHING) {
-            keep_least(part, esp_cpu_get_cycle_count() - c0);
-            st.drew_us[me] += esp_timer_get_time() - t0;
-            atomic_store(&painter[me].asleep, false);
-        } else if (!atomic_exchange(&painter[me].asleep, true)) atomic_thread_fence(memory_order_seq_cst);      /* and looks once more */
+        if (draw(0)) atomic_store(&painter_asleep, false);
+        else if (!atomic_exchange(&painter_asleep, true)) atomic_thread_fence(memory_order_seq_cst);      /* and looks once more */
         else ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
     }
 }
@@ -181,9 +205,8 @@ static bool allocate(void) {
         xQueueSend(q_empty, &d, 0);
     }
     if (!jpeg_enc_engine()) return false;
-    /* below the bridge (4), which only copies packets here, and the sender, which mostly waits; the painters with what is left */
-    for (unsigned k = 0; k < 2; k++)
-        if (!painter[k].task && xTaskCreatePinnedToCore(painter_task, "painter", 6144, (void *)(uintptr_t)k, 2, &painter[k].task, (BaseType_t)k) != pdPASS) return false;
+    /* below the bridge (4), which only copies packets here, and the sender, which mostly waits; the painter, below the link (6) */
+    if (!painter && xTaskCreatePinnedToCore(painter_task, "painter", 6144, NULL, 2, &painter, 0) != pdPASS) return false;
     if (!decoder && xTaskCreatePinnedToCore(decoder_task, "decoder", 6144, NULL, 3, &decoder, 1) != pdPASS) return false;
     return done = xTaskCreatePinnedToCore(sender_task, "sender", 6144, NULL, 4, NULL, 1) == pdPASS;
 }
@@ -209,11 +232,15 @@ bool raw_video_bars(video_order_t order, raw_video_send_t send) {
 int raw_video_stats(char *s, size_t size) {
     const video_stats_t v = video ? video_stats(video) : (video_stats_t){0};
     const int64_t us = st.t1 - st.t0;
-    return snprintf(s, size, "P4RAW packets %" PRIu32 " lost %" PRIu32 " full %" PRIu32 " backlog_max %" PRIu32 " decoder_busy %u lines %" PRIu32 " synced %" PRIu32
+    int n = snprintf(s, size, "P4RAW packets %" PRIu32 " lost %" PRIu32 " full %" PRIu32 " backlog_max %" PRIu32 " decoder_busy %u lines %" PRIu32 " synced %" PRIu32
                     " drawn %" PRIu32 " fields %" PRIu32 " passed %" PRIu32 " sent %" PRIu32 " failed %" PRIu32 " relocks %" PRIu32 " colour %d quality %u jpeg_max_us %" PRIu32
-                    " painter0 %u painter1 %u waits %" PRIu32 " packet_cycles %" PRIu32 " luma_cycles %" PRIu32 " colour_cycles %" PRIu32 "\n",
+                    " painter0 %u painter1 %u waits %" PRIu32 " packet_cycles %" PRIu32 " luma_cycles %" PRIu32 " colour_cycles %" PRIu32
+                    " parts0 %" PRIu32 " parts1 %" PRIu32,
                     st.packets, st.lost, st.full, st.backlog_max, us > 0 ? (unsigned)(100 * st.busy_us / us) : 0, v.lines, v.synced, v.drawn, v.fields, v.passed, st.sent,
                     st.failed, v.relocks, v.colour, quality, jpeg_enc_max_us(),
                     us > 0 ? (unsigned)(100 * st.drew_us[0] / us) : 0, us > 0 ? (unsigned)(100 * st.drew_us[1] / us) : 0, st.waits,
-                    least[LEAST_FEED], least[LEAST_LUMA], least[LEAST_COLOUR]);
+                    least[LEAST_FEED], least[LEAST_LUMA], least[LEAST_COLOUR], st.parts[0], st.parts[1]);
+    /* % of a core during the run, interruptions included */
+    for (unsigned k = 0; k < TASKS; k++) n += snprintf(s + n, size - (size_t)n, " cpu_%s %u", task_name[k], us > 0 ? (unsigned)(100ull * (task_time(k) - task_t0[k]) / (uint64_t)us) : 0);
+    return n + snprintf(s + n, size - (size_t)n, "\n");
 }

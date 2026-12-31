@@ -362,18 +362,20 @@ def find_order(h, out, log):
 
 def speed(f):
     """Where the time of the P4 goes, from P4RAW?: a line lasts 63.6 us, 25400 cycles of each core"""
-    if 'painter0' not in f:
+    if 'cpu_link' not in f:
         return 'the P4 is not up to date: run it with -Flash'
     line = int(f['packet_cycles']) // 3 + int(f['luma_cycles']) + int(f['colour_cycles'])      # a packet: 3 lines or more
     return (f"P4: at least {line} cycles per line (find {int(f['packet_cycles']) // 3}, luma {f['luma_cycles']}, colour {f['colour_cycles']}); "
-            f"drawing {f['painter0']} % of core 0 and {f['painter1']} % of core 1")
+            f"core 0: link {f['cpu_link']} %, painter {f['cpu_painter']} %; core 1: bridge {f['cpu_bridge']} %, decoder {f['cpu_decoder']} %, sender {f['cpu_sender']} %")
 
 
 def record_raw(h, name, quality, order, seconds, out, log):
     h.ask(f'P4RAW {COMPRESSED_KBPS} {quality} {order}')
     h.port.reset_input_buffer()
     h.port.write(b'VFMRAW\n')
-    v = check_fields(h.collect(b'END VFMRAW', seconds + 8, stop_after=seconds), b'VFMRAW')
+    data = h.collect(b'END VFMRAW', seconds + 8, stop_after=seconds)
+    v = check_fields(data, b'VFMRAW')
+    log(f"{name}: {data[:data.index(10)].decode('ascii', 'replace')} (codes of a packet, buffers of the C5, level); {last_line(data, b'END VFMRAW')[1]}")
     n = len(v['fields'])
     log(f"{name}: {n / seconds:.1f} fields/s, {100 * (1 - v['rows_missing'] / max(1, v['rows'])):.1f} % of their lines, "
         f"{sum(len(p) for _, p in v['fields']) / seconds / 1e6:.2f} MB/s, quality {v['quality']:.0f}, {v['bad']} bad and {v['missing']} missing fields, {v['stray']} stray bytes")

@@ -202,7 +202,7 @@ class Raw(unittest.TestCase):
                 port.raw = False
                 return b'END VFMRAW 90 90 0 0 0 stop\n'
             if line == 'P4RAW?':
-                return f'P4RAW packets 90 lost {lost} full 0 lines 900 painter0 60 painter1 40 waits 0 packet_cycles 30000 luma_cycles 6000 colour_cycles 9000\n'.encode()
+                return f'P4RAW packets 90 lost {lost} full 0 lines 900 packet_cycles 30000 luma_cycles 6000 colour_cycles 9000 cpu_link 20 cpu_bridge 10 cpu_decoder 50 cpu_sender 5 cpu_painter 60\n'.encode()
             if line == 'PSTAT?':
                 return b'PSTAT blocks 90 cpb 4.10\n'
             if line.startswith('VFM '):
@@ -229,9 +229,10 @@ class Raw(unittest.TestCase):
         self.assertEqual({p.name for p in Path(self.temp.name).glob('*.mjpeg')}, {'color-detalle.mjpeg', 'color-fluido.mjpeg', 'jpeg-256.mjpeg'})
 
     def test_says_where_the_time_goes(self):
-        said = bt.speed({'packet_cycles': '30000', 'luma_cycles': '6000', 'colour_cycles': '9000', 'painter0': '60', 'painter1': '40'})
+        said = bt.speed({'packet_cycles': '30000', 'luma_cycles': '6000', 'colour_cycles': '9000', 'cpu_link': '20', 'cpu_painter': '60',
+                         'cpu_bridge': '10', 'cpu_decoder': '50', 'cpu_sender': '5'})
         self.assertIn('25000 cycles per line', said)
-        self.assertIn('60 % of core 0', said)
+        self.assertIn('painter 60 %', said)
 
     def test_lost_packets_are_told(self):
         found = self.run_it(self.bridge(lost=4))
