@@ -45,7 +45,7 @@ static void fill_missing(picture_t *p, unsigned rows) {
 }
 
 int picture_header(char h[BR_HDR_MAX], const picture_header_t *f, uint32_t crc, uint32_t bytes) {
-    return snprintf(h, BR_HDR_MAX, "VFJ %" PRIu32 " %" PRId64 " %u %u %u %08" PRIx32 " %u %u %u %d %d %" PRIu32 "\n", f->seq, f->t_us, f->rows, f->px,
+    return snprintf(h, BR_HDR_MAX, "VF%c %" PRIu32 " %" PRId64 " %u %u %u %08" PRIx32 " %u %u %u %d %d %" PRIu32 "\n", f->h264 ? 'H' : 'J', f->seq, f->t_us, f->rows, f->px,
                     f->missing, crc, f->quality, f->field, f->state, f->tip, f->blank, bytes);
 }
 

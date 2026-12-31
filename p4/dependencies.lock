@@ -1,4 +1,18 @@
 dependencies:
+  espressif/esp_h264:
+    component_hash: a31e639db74308bcef555cf93a56b7f23a1959336e840603deca810319e007f4
+    dependencies:
+    - name: idf
+      require: private
+      version: '>=4.4'
+    source:
+      registry_url: https://components.espressif.com/
+      type: service
+    targets:
+    - esp32s3
+    - esp32s31
+    - esp32p4
+    version: 1.5.2
   espressif/esp_serial_slave_link:
     component_hash: ac1776806de0a6e371c84e87898bb983e19ce62aa7f1e2e5c4a3b0234a575d2c
     dependencies:
@@ -50,8 +64,9 @@ dependencies:
       type: idf
     version: 6.2.0
 direct_dependencies:
+- espressif/esp_h264
 - espressif/esp_serial_slave_link
 - espressif/esp_tinyusb
-manifest_hash: e3b1fbd768f93953633f3e80aa3623a3ac75ac4a836c2626a543be3d646ffa4d
+manifest_hash: b0b58349b351ee8055cec776cfbbc4f8a8d2879b368fd346b577b77aaa5cf8d9
 target: esp32p4
 version: 3.0.0

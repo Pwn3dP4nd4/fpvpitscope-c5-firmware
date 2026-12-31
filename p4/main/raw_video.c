@@ -13,8 +13,10 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "draw_pool.h"
+#include "h264_enc.h"
 #include "jpeg_enc.h"
 #include "picture.h"
 
@@ -24,9 +26,11 @@
 #define STRIPS 6u                 /* being drawn and copied: 3 ms, 52 kB */
 #define FIELDS 6u                 /* being drawn, waiting and being sent: three frames */
 #define FIELD_BYTES (VIDEO_LINE_BYTES * VIDEO_ROWS_MAX)
-#define JPEG_SIZE (96u * 1024)
+#define CODED_SIZE (96u * 1024)
 #define ALIGN 128u
 #define STATE_COLOUR 8u
+#define STATE_KEY 16u
+#define PACE_FRAMES 16u           /* H.264: to know how many come in a second */
 
 typedef struct { bool first; uint32_t index, count; uint8_t codes[PHASE_CODES]; } packet_t;
 typedef struct { video_page_t *page; uint32_t seq; } drawn_t;
@@ -37,7 +41,8 @@ static TaskHandle_t decoder;
 static QueueHandle_t q_empty, q_drawn, q_strips;
 static async_memcpy_handle_t dma;
 static video_t *video;
-static uint8_t *jpeg;
+static uint8_t *coded;             /* JPEG or H.264 */
+static SemaphoreHandle_t h264_lock;               /* the sender, or raw_video_bars */
 static raw_video_cfg_t cfg;
 static raw_video_send_t send_fn;
 static draw_pool_t *pool;
@@ -193,20 +198,48 @@ static void painter_task(void *arg) {
 }
 
 /* ---- sender task --------------------------------------------------------- */
-static void send_field(const drawn_t *d) {
+static bool send_coded(const drawn_t *d, unsigned coded_as, unsigned state, size_t n) {
+    const video_field_t *w = &d->page->f;
+    char h[BR_HDR_MAX];
+    const picture_header_t f = { .seq = d->seq, .t_us = w->t_us, .rows = w->rows, .px = VIDEO_PX, .missing = w->missing, .quality = coded_as, .field = w->field,
+                                 .state = w->second * 2u + w->ntsc * 4u + STATE_COLOUR + state, .tip = w->tip_khz, .blank = w->blank_khz, .h264 = cfg.qp_max };
+    const int k = picture_header(h, &f, esp_rom_crc32_le(0, coded, (uint32_t)n), (uint32_t)n);
+    if (!send_fn((const uint8_t *)h, (size_t)k, coded, n)) return false;
+    st.sent++;
+    return true;
+}
+
+static void send_h264(const drawn_t *d) {
+    static unsigned rows, frames; static int64_t since;
+    static bool again;                                /* the host did not get a field: the next ones would be of no use to it */
+    const video_field_t *w = &d->page->f;
+    if (!d->seq || again || !h264_enc_is_open() || w->rows != rows) {
+        if (w->second) return;                        /* it starts with the first of a frame */
+        const h264_enc_cfg_t c = { .px = VIDEO_PX, .rows = w->rows, .kBps = cfg.kBps, .qp_max = cfg.qp_max };
+        rows = w->rows; frames = 0; since = w->t_us;
+        again = !h264_enc_open(&c);
+        if (again) { st.failed++; return; }
+    }
+    if (!w->second && ++frames > PACE_FRAMES) {
+        const int64_t us = w->t_us - since;
+        if (us > 0) h264_enc_fps((unsigned)((PACE_FRAMES * 1000000ll + us / 2) / us));
+        frames = 1; since = w->t_us;
+    }
+    bool key = false;
+    const size_t n = h264_enc_field(w->second, d->page->image, coded, CODED_SIZE, &key);
+    if (!n) st.failed++;
+    again = !n || !send_coded(d, cfg.qp_max, key * STATE_KEY, n);
+}
+
+static void send_jpeg(const drawn_t *d) {
     const video_field_t *w = &d->page->f;
     const uint32_t target = cfg.kBps * 1000 / (w->ntsc ? 60 : 50);
     if (!d->seq || quality < cfg.quality_min) quality = PICTURE_QUALITY_START > cfg.quality_min ? PICTURE_QUALITY_START : cfg.quality_min;
     const unsigned q = quality;
-    const size_t n = jpeg_enc_colour(d->page->image, VIDEO_PX, w->rows, q, jpeg, JPEG_SIZE);
+    const size_t n = jpeg_enc_colour(d->page->image, VIDEO_PX, w->rows, q, coded, CODED_SIZE);
     const unsigned next = picture_quality(q, n ? (uint32_t)n : 2 * target, target);
     quality = next < cfg.quality_min ? cfg.quality_min : next;
-    if (!n) { st.failed++; return; }
-    char h[BR_HDR_MAX];
-    const picture_header_t f = { .seq = d->seq, .t_us = w->t_us, .rows = w->rows, .px = VIDEO_PX, .missing = w->missing, .quality = q, .field = w->field,
-                                 .state = w->second * 2u + w->ntsc * 4u + STATE_COLOUR, .tip = w->tip_khz, .blank = w->blank_khz };
-    const int k = picture_header(h, &f, esp_rom_crc32_le(0, jpeg, (uint32_t)n), (uint32_t)n);
-    if (send_fn((const uint8_t *)h, (size_t)k, jpeg, n)) st.sent++;
+    if (n) (void)send_coded(d, q, 0, n); else st.failed++;
 }
 
 static void sender_task(void *arg) {
@@ -214,10 +247,18 @@ static void sender_task(void *arg) {
     drawn_t d;
     for (;;) {
         xQueueReceive(q_drawn, &d, portMAX_DELAY);
+        xSemaphoreTake(h264_lock, portMAX_DELAY);
+        if (!d.page || !cfg.qp_max) h264_enc_close();
+        xSemaphoreGive(h264_lock);
+        if (!d.page) continue;                        /* raw_video_off */
         /* it reads the picture when a strip is missing: from what the DMA wrote, not from what the cache had */
         (void)esp_cache_msync(d.page->image, FIELD_BYTES, ESP_CACHE_MSYNC_FLAG_DIR_M2C);
         video_page_finish(d.page);
-        send_field(&d);
+        if (cfg.qp_max) {
+            xSemaphoreTake(h264_lock, portMAX_DELAY);
+            send_h264(&d);
+            xSemaphoreGive(h264_lock);
+        } else send_jpeg(&d);
         xQueueSend(q_empty, &d, portMAX_DELAY);
     }
 }
@@ -244,9 +285,10 @@ static bool allocate(void) {
     static bool done;
     if (done) return true;
     if (!q_empty && !(q_empty = xQueueCreate(FIELDS, sizeof(drawn_t)))) return false;
-    if (!q_drawn && !(q_drawn = xQueueCreate(FIELDS, sizeof(drawn_t)))) return false;
+    if (!q_drawn && !(q_drawn = xQueueCreate(FIELDS + 1, sizeof(drawn_t)))) return false;
     if (!ring && !(ring = internal(RING * sizeof(packet_t)))) return false;
-    if (!jpeg && !(jpeg = psram(JPEG_SIZE))) return false;
+    if (!h264_lock && !(h264_lock = xSemaphoreCreateMutex())) return false;
+    if (!coded && !(coded = psram(CODED_SIZE))) return false;
     if (!video && !(video = heap_caps_calloc(1, video_size(), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT))) return false;
     if (!pool) {
         if (!(pool = heap_caps_calloc(1, sizeof(*pool), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT))) return false;
@@ -273,14 +315,30 @@ bool raw_video_start(const raw_video_cfg_t *c, raw_video_send_t send) {
     return true;
 }
 
-bool raw_video_bars(video_order_t order, raw_video_send_t send) {
+void raw_video_off(void) {
+    const drawn_t d = { .page = NULL };
+    if (q_drawn) xQueueSend(q_drawn, &d, pdMS_TO_TICKS(100));
+}
+
+static size_t code_bars(const uint8_t *image, unsigned rows, unsigned quality, bool h264) {
+    if (!h264) return jpeg_enc_colour(image, VIDEO_PX, rows, quality, coded, CODED_SIZE);
+    const h264_enc_cfg_t c = { .px = VIDEO_PX, .rows = rows, .kBps = 2000, .qp_max = 20 };
+    bool key;
+    xSemaphoreTake(h264_lock, portMAX_DELAY);
+    const size_t n = h264_enc_open(&c) ? h264_enc_field(false, image, coded, CODED_SIZE, &key) : 0;
+    h264_enc_close();
+    xSemaphoreGive(h264_lock);
+    return n;
+}
+
+bool raw_video_bars(video_order_t order, bool h264, raw_video_send_t send) {
     drawn_t d;
     if (!allocate() || !xQueueReceive(q_empty, &d, pdMS_TO_TICKS(500))) return false;
-    const picture_header_t f = { .rows = 240, .px = VIDEO_PX, .quality = 90, .state = STATE_COLOUR };
+    const picture_header_t f = { .rows = 240, .px = VIDEO_PX, .quality = 90, .state = STATE_COLOUR, .h264 = h264 };
     char h[BR_HDR_MAX];
     video_bars(d.page->image, f.rows, order);
-    const size_t n = jpeg_enc_colour(d.page->image, VIDEO_PX, f.rows, f.quality, jpeg, JPEG_SIZE);
-    if (n) (void)send((const uint8_t *)h, (size_t)picture_header(h, &f, esp_rom_crc32_le(0, jpeg, (uint32_t)n), (uint32_t)n), jpeg, n);
+    const size_t n = code_bars(d.page->image, f.rows, f.quality, h264);
+    if (n) (void)send((const uint8_t *)h, (size_t)picture_header(h, &f, esp_rom_crc32_le(0, coded, (uint32_t)n), (uint32_t)n), coded, n);
     xQueueSend(q_empty, &d, 0);
     return n;
 }
@@ -291,12 +349,12 @@ int raw_video_stats(char *s, size_t size) {
     int n = snprintf(s, size, "P4RAW packets %" PRIu32 " lost %" PRIu32 " full %" PRIu32 " backlog_max %" PRIu32 " decoder_busy %u lines %" PRIu32 " synced %" PRIu32
                     " drawn %" PRIu32 " fields %" PRIu32 " passed %" PRIu32 " sent %" PRIu32 " failed %" PRIu32 " relocks %" PRIu32 " colour %d quality %u jpeg_max_us %" PRIu32
                     " painter0 %u painter1 %u waits %" PRIu32 " packet_cycles %" PRIu32 " luma_cycles %" PRIu32 " colour_cycles %" PRIu32
-                    " parts0 %" PRIu32 " parts1 %" PRIu32 " by_hand %" PRIu32 " memory %u",
+                    " parts0 %" PRIu32 " parts1 %" PRIu32 " by_hand %" PRIu32 " memory %u h264_max_us %" PRIu32,
                     st.packets, st.lost, st.full, st.backlog_max, us > 0 ? (unsigned)(100 * st.busy_us / us) : 0, v.lines, v.synced, v.drawn, v.fields, v.passed, st.sent,
                     st.failed, v.relocks, v.colour, quality, jpeg_enc_max_us(),
                     us > 0 ? (unsigned)(100 * st.drew_us[0] / us) : 0, us > 0 ? (unsigned)(100 * st.drew_us[1] / us) : 0, st.waits,
                     least[LEAST_FEED], least[LEAST_LUMA], least[LEAST_COLOUR], st.parts[0], st.parts[1], st.by_hand,
-                    (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA));
+                    (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA), h264_enc_max_us());
     /* % of a core during the run, interruptions included */
     for (unsigned k = 0; k < TASKS; k++) n += snprintf(s + n, size - (size_t)n, " cpu_%s %u", task_name[k], us > 0 ? (unsigned)(100ull * (task_time(k) - task_t0[k]) / (uint64_t)us) : 0);
     return n + snprintf(s + n, size - (size_t)n, "\n");

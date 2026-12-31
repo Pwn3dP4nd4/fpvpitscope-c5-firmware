@@ -10,7 +10,8 @@
  *   P4RAW <kB/s> <quality> [<yuv>]   what VFMRAW brings from the C5 is decoded here and leaves as JPEG fields in colour,
  *                     544 px (raw_video.h), of that many bytes a second but never below that quality: fields are
  *                     skipped first.  yuv: places of Y, U and V in the picture the encoder takes, 013 if not given; 0 0: off
- *   P4BARS <yuv>      one such field with known colours, to find out that order
+ *   P4H264 <kB/s> <QP> <yuv>   the same in H.264, two streams (h264_enc.h), never above that QP (1 to 51)
+ *   P4BARS <yuv> [h264]   one such field with known colours, to find out that order
  *   P4RAW?            counters of the last VFMRAW
  *   P4RESET           resets the C5 and opens the link again
  * UART0 (115200) only shows a log. */
@@ -34,7 +35,7 @@
 #include "sdio_test_proto.h"
 #include "usb_port.h"
 
-#define BRIDGE_VERSION "0.6.0"
+#define BRIDGE_VERSION "0.7.0"
 #define LINK_KHZ 40000u          /* measured without errors; the video needs 4.2 MB/s and this gives 11.9 */
 #define RD_SIZE 16384u
 #define RD_BUFS 4u
@@ -193,27 +194,26 @@ static bool parse_order(const char *s, video_order_t *o) {
     return (o->u & 1) != o->y && (o->v & 1) != o->y && o->u != o->v;
 }
 
-static void raw_mode(unsigned kBps, unsigned quality, const char *order) {
-    raw_video_cfg_t c = { .kBps = kBps, .quality_min = quality };
+static void raw_mode(raw_video_cfg_t c, const char *order) {
     from_c5.phases = NULL; drawing = false;
-    if (!parse_order(order, &c.order) || quality > 95) { say("ERR p4_command\n"); return; }
-    if (kBps) {
+    if (!parse_order(order, &c.order) || c.quality_min > 95) { say("ERR p4_command\n"); return; }
+    if (c.kBps) {
         if (!raw_video_start(&c, out_frame)) { say("ERR p4_memory\n"); return; }
         from_c5.phases = raw_video_packet; drawing = true;
-    }
+    } else raw_video_off();
     say("OK\n");
 }
 
-static void bars(const char *order) {
+static void bars(const char *order, bool h264) {
     video_order_t o;
     if (!parse_order(order, &o)) say("ERR p4_command\n");
-    else say(raw_video_bars(o, out_frame) ? "\nOK\n" : "ERR p4_bars\n");
+    else say(raw_video_bars(o, h264, out_frame) ? "\nOK\n" : "ERR p4_bars\n");
 }
 
 static void run_command(void) {
-    unsigned n, q; char x, how[8], s[768];
+    unsigned n, q; char x, how[8], as[8], s[1024];
     if (!strcmp(command, "P4?")) {
-        snprintf(s, sizeof(s), "P4 " BRIDGE_VERSION " usb %s caps P4JPEG P4RAW link_khz %d opened %u ioerr %u frames %" PRIu32 " bad %" PRIu32 " dropped %" PRIu64
+        snprintf(s, sizeof(s), "P4 " BRIDGE_VERSION " usb %s caps P4JPEG P4RAW P4H264 link_khz %d opened %u ioerr %u frames %" PRIu32 " bad %" PRIu32 " dropped %" PRIu64
                  " jpeg_failed %" PRIu32 " jpeg_quality %u jpeg_max_us %" PRIu32 "\n",
                  usb_port_name(), c5_link_khz(), opened, io_err, from_c5.frames, from_c5.bad, usb_port_dropped(),
                  picture.failed, picture.quality, jpeg_enc_max_us());
@@ -222,9 +222,11 @@ static void run_command(void) {
     else if (sscanf(command, "P4USB %u %7s %c", &n, how, &x) == 2 && n && n <= 60 && !strcmp(how, "direct")) usb_test(n, true);
     else if (sscanf(command, "P4JPEG %u %c", &n, &x) == 1 && n <= 20000) jpeg_mode(n);
     else if (!strcmp(command, "P4RAW?")) { (void)raw_video_stats(s, sizeof(s)); say(s); }
-    else if (sscanf(command, "P4RAW %u %u %c", &n, &q, &x) == 2 && n <= 20000) raw_mode(n, q, "013");
-    else if (sscanf(command, "P4RAW %u %u %7s %c", &n, &q, how, &x) == 3 && n <= 20000) raw_mode(n, q, how);
-    else if (sscanf(command, "P4BARS %7s %c", how, &x) == 1) bars(how);
+    else if (sscanf(command, "P4RAW %u %u %c", &n, &q, &x) == 2 && n <= 20000) raw_mode((raw_video_cfg_t){ .kBps = n, .quality_min = q }, "013");
+    else if (sscanf(command, "P4RAW %u %u %7s %c", &n, &q, how, &x) == 3 && n <= 20000) raw_mode((raw_video_cfg_t){ .kBps = n, .quality_min = q }, how);
+    else if (sscanf(command, "P4H264 %u %u %7s %c", &n, &q, how, &x) == 3 && n && n <= 20000 && q && q <= 51) raw_mode((raw_video_cfg_t){ .kBps = n, .qp_max = q }, how);
+    else if (sscanf(command, "P4BARS %7s %c", how, &x) == 1) bars(how, false);
+    else if (sscanf(command, "P4BARS %7s %7s %c", how, as, &x) == 2 && !strcmp(as, "h264")) bars(how, true);
     else if (!strcmp(command, "P4RESET")) { reopen = true; say("OK\n"); }
     else say("ERR p4_command\n");
     command[0] = 0;

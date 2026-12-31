@@ -6,6 +6,7 @@
  *   + <bytes> of JPEG, grey
  * Of the pictures drawn from VFMRAW (raw_video.h), in colour, <px> is 544, <state> has 8 and black is 0 and white 255.
  * tip and blank: as in VFL, of the frame of the C5 that started the field.  state: 2 second field of the frame, 4 NTSC.  Row 0 is line 23 / 336 (PAL, 288 rows) or 22 / 285 (NTSC, 240 rows).
+ * The fields in H.264 (raw_video.h) are VFH: the largest QP instead of the quality, and 16 in <state> if it is a whole picture.
  * Levels as in VFL, black 64 and white 213, but white past 255 is 255 (the C5 wraps it).
  * Plain C, tested on the host (tests/test_p4_picture.py); the encoder is jpeg_enc.c. */
 #pragma once
@@ -15,7 +16,7 @@
 #define PICTURE_ROWS_MAX 288u
 #define PICTURE_QUALITY_START 50u
 
-typedef struct { uint32_t seq; int64_t t_us; unsigned rows, px, missing, quality, field, state; int tip, blank; } picture_header_t;
+typedef struct { uint32_t seq; int64_t t_us; unsigned rows, px, missing, quality, field, state; int tip, blank; bool h264; } picture_header_t;
 int picture_header(char h[BR_HDR_MAX], const picture_header_t *f, uint32_t crc, uint32_t bytes);    /* its length */
 
 /* Returns the bytes at *data, 0 if it could not */

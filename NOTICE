@@ -16,8 +16,10 @@ the GNU General Public License version 3 (see below and LICENSE).
   ESP-IDF (Espressif Systems, Apache-2.0).
 
 * p4/ (ESP32-P4 firmware) downloads these components when it is built:
-  esp_serial_slave_link and esp_tinyusb (Espressif Systems, Apache-2.0), and
-  with the latter TinyUSB (Ha Thach and contributors, MIT).
+  esp_serial_slave_link, esp_tinyusb and esp_h264 (Espressif Systems,
+  Apache-2.0), and with esp_tinyusb also TinyUSB (Ha Thach and contributors,
+  MIT). esp_h264 also brings OpenH264 (Cisco, BSD-2-Clause) and tinyh264
+  (Apache-2.0); their code is not used.
 
 ESPsoup firmware
 ================
