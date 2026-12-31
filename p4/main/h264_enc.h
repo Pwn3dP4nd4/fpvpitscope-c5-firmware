@@ -17,5 +17,5 @@ bool h264_enc_is_open(void);
 /* image: 2 bytes per pixel; image and out aligned to 128 bytes.  Fields in turns, the first one of a frame first: 0 if it
  * is not its turn, if it did not fit or if it failed, and then it has to be opened again */
 size_t h264_enc_field(bool second, const uint8_t *image, uint8_t *out, size_t size, bool *key);
-void h264_enc_fps(unsigned frames_per_s);           /* those that really come: the bytes are shared among them */
+void h264_enc_fps(unsigned frames_per_s);           /* those that really come: the bytes are shared among them, or among 15 */
 uint32_t h264_enc_max_us(void);                     /* the slowest since the last call */

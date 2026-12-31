@@ -7,7 +7,8 @@
 
 #define QP_MIN 10u
 #define GOP 15u                   /* frames from one whole picture to the next, under a second: what a lost one spoils */
-#define FPS_START 15u             /* what the decoder gives in detail; h264_enc_fps corrects it */
+#define FPS_MIN 15u               /* what the decoder gives in detail, and to start with.  Through a USB slower than kBps fewer come,
+                                   * and larger ones for that would make them fewer still */
 
 static esp_h264_enc_dual_handle_t enc;
 static esp_h264_enc_param_hw_handle_t stream[2];
@@ -25,9 +26,9 @@ bool h264_enc_is_open(void) { return enc; }
 
 bool h264_enc_open(const h264_enc_cfg_t *c) {
     h264_enc_close();
-    cfg = *c; fps = FPS_START; turn = false;
+    cfg = *c; fps = FPS_MIN; turn = false;
     const esp_h264_enc_cfg_t one = {
-        .pic_type = ESP_H264_RAW_FMT_UYVY, .gop = GOP, .fps = FPS_START,
+        .pic_type = ESP_H264_RAW_FMT_UYVY, .gop = GOP, .fps = FPS_MIN,
         .res = { .width = (uint16_t)cfg.px, .height = (uint16_t)cfg.rows },
         .rc = { .bitrate = cfg.kBps * 1000 * 8 / 2, .qp_min = QP_MIN, .qp_max = (uint8_t)cfg.qp_max },
     };
@@ -53,7 +54,8 @@ size_t h264_enc_field(bool second, const uint8_t *image, uint8_t *out, size_t si
 }
 
 void h264_enc_fps(unsigned n) {
-    if (!enc || n == fps || !n || n > 60) return;
+    if (n < FPS_MIN) n = FPS_MIN;
+    if (!enc || n == fps || n > 60) return;
     fps = n;
     for (unsigned k = 0; k < 2; k++) (void)esp_h264_enc_set_fps(&stream[k]->base, (uint8_t)n);
 }
