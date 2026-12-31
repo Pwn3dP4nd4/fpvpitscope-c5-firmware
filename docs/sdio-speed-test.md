@@ -1,7 +1,10 @@
 # Prueba de velocidad SDIO C5 → P4 (WTDKP4C5-S1)
 
 Mide cuánto pasa del ESP32-C5 al ESP32-P4 por el SDIO de 4 bits del módulo, y si el C5 lo aguanta mientras recibe vídeo.
-**Nada de esto se ha probado todavía en una placa.**
+
+**Probado en una 1V3 con el módulo N16R32X el 2026-12-30**, sin pérdidas en el SDIO: 8,87 MB/s a 20 MHz y 11,93 MB/s a 40 MHz con
+bloques de prueba. En 30 s de vídeo de 256 px (modo `s`, a 40 MHz, con bloques de 2048 bytes y 4 buffers) llegaron las 473 452 líneas
+enviadas, a 4,21 MB/s; el C5 tiró 100 (0,02 %) antes de enviarlas, por CPU.
 
 | Modo | Qué manda el C5 | Qué se exige |
 |---|---|---|
