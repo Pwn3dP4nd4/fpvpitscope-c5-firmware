@@ -10,6 +10,17 @@ the GNU General Public License version 3 (see below and LICENSE).
   pitscope-c5 changes: Copyright (C) 2026 FPV-PitScope contributors (see the
                        git history for the authors of each change)
 
+* main/common/sdio_link.c and .h (SDIO slave) are taken from the branch
+  p4-sdio of ESPsoup firmware (Peter Holzhauser, GPL-3.0-or-later) and
+  changed for the ESP32-C5. They are modelled on the SDIO slave driver of
+  ESP-IDF (Espressif Systems, Apache-2.0).
+
+* p4/ (ESP32-P4 firmware) downloads these components when it is built:
+  esp_serial_slave_link, esp_tinyusb and esp_h264 (Espressif Systems,
+  Apache-2.0), and with esp_tinyusb also TinyUSB (Ha Thach and contributors,
+  MIT). esp_h264 also brings OpenH264 (Cisco, BSD-2-Clause) and tinyh264
+  (Apache-2.0); their code is not used.
+
 ESPsoup firmware
 ================
 

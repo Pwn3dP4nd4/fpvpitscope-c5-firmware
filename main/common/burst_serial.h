@@ -3,7 +3,14 @@
 #include <stdbool.h>
 #include <stddef.h>
 
-typedef enum { BURST_SERIAL_USB, BURST_SERIAL_UART, BURST_SERIAL_COUNT } burst_serial_port_t;
+#include "sdkconfig.h"
+typedef enum {
+    BURST_SERIAL_USB, BURST_SERIAL_UART,
+#if CONFIG_ESP_SDR_SDIO
+    BURST_SERIAL_SDIO,      /* to the ESP32-P4, sdio_link.h */
+#endif
+    BURST_SERIAL_COUNT
+} burst_serial_port_t;
 
 void burst_serial_init(void);
 /* 1: complete line, -1: overlong line, 0: idle. Each port has its own parser.
@@ -31,3 +38,10 @@ void burst_serial_drain_stop(void);
 bool burst_serial_ring_start(const uint8_t *buf, unsigned size, volatile unsigned *head, volatile unsigned *tail);
 void burst_serial_ring_kick(void);
 void burst_serial_ring_stop(void);
+/* CONFIG_ESP_SDR_SDIO: the send buffers for replies and VFM, at the start and after a run with others (VFMRAW) */
+bool burst_serial_sdio_buffers(void);
+/* CONFIG_ESP_SDR_SDIO_TEST: where try_send goes: the active port, the SDIO link (sdio_link.h) or nowhere;
+ * SDIO_SUM: SDIO, and VFM checks its frames with the word sum of VFMZ (name VFS) instead of the CRC-32 (VFL) */
+typedef enum { BURST_FRAMES_PORT, BURST_FRAMES_SDIO, BURST_FRAMES_DISCARD, BURST_FRAMES_SDIO_SUM } burst_frames_t;
+void burst_serial_set_frames(burst_frames_t to);
+burst_frames_t burst_serial_frames(void);

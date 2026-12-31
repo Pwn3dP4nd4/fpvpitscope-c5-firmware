@@ -62,6 +62,9 @@ elseif(IDF_TARGET STREQUAL "esp32c5" OR IDF_TARGET STREQUAL "esp32c6" OR IDF_TAR
         # The FM-video discriminator in the BitScrambler (VFMSRC 2, bs_vfdisc.bsasm) is part of every C5 build;
         # the other BitScrambler programs and checks only of C5_BS_PROBE.
         list(APPEND dependencies esp_driver_bitscrambler)
+        # REQUIRES is evaluated before Kconfig: the SDIO slave HAL is linked only by the profile that uses it.
+        list(APPEND dependencies esp_hal_sd)
+        list(APPEND sources "common/sdio_link.c")
     endif()
 endif()
 

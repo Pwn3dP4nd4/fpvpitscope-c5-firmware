@@ -190,6 +190,9 @@ static bool acquire_iq(unsigned n,unsigned divider,unsigned *capture_us) {
 
 #if CONFIG_IDF_TARGET_ESP32C5
 #include "c5_opt.h"        /* ESPsoup extensions (register-level engine, DSP, continuous capture) */
+#if CONFIG_ESP_SDR_SDIO_TEST
+#include "sdio_test.h"
+#endif
 #if defined(C5_GAP_PROBE)
 #include "c5_gap_probe.h"
 #endif
@@ -303,6 +306,11 @@ static void handle_command(char *line) {
 #ifndef CAP_MAX_WORDS
 #define CAP_MAX_WORDS IQ_WORDS   /* C5: BIGCAP limit from c5_opt_caps.h */
 #endif
+#if CONFIG_ESP_SDR_SDIO
+#define ON_SDIO (burst_serial_port()==BURST_SERIAL_SDIO)
+#else
+#define ON_SDIO false
+#endif
 #ifdef RING_PROBE
     if(ring_probe_command(line)) return;
 #endif
@@ -313,6 +321,9 @@ static void handle_command(char *line) {
     /* ESPsoup extensions first: the three-argument SPEC lives there, the
      * six/seven-argument SPEC below is the shared spectrum protocol. */
     if(opt_command(line))return;
+#if CONFIG_ESP_SDR_SDIO_TEST
+    if(sdio_test_command(line))return;
+#endif
 #if defined(C5_GAP_PROBE)
     if(gap_probe_command(line))return;
 #endif
@@ -325,7 +336,7 @@ static void handle_command(char *line) {
     if(!strcmp(line,"RELEASE")){reply("OK\n");return;}
     if(!strcmp(line,"TRANSPORT?")) {
         char h[64];snprintf(h,sizeof(h),"TRANSPORT %s %u\n",
-            burst_serial_port()==BURST_SERIAL_UART?"UART":"USB",burst_serial_baud());
+            ON_SDIO?"SDIO":burst_serial_port()==BURST_SERIAL_UART?"UART":"USB",burst_serial_baud());
         reply(h);return;
     }
 #ifdef FILTER_REGISTER_PROBE
@@ -359,7 +370,7 @@ static void handle_command(char *line) {
         else if(sscanf(line,"ADCCLOCK %u %c",&n,&extra)==1 && (n<2 || n==4)) {probe_adc=n;reply("OK\n");}
 #endif
         else if(!strcmp(line,"CAPS")) {
-            reply("CAPS SPEC SPECN SPECCAPS SPECSTAT DCT UARTBAUD RXLIMITS GAIN HWAGC IQ8 SERIALLEASE"
+            static const char caps[]="CAPS SPEC SPECN SPECCAPS SPECSTAT DCT UARTBAUD RXLIMITS GAIN HWAGC IQ8 SERIALLEASE"
                   " TUNEEXT"
 #if !CONFIG_IDF_TARGET_ESP32C6
                   " LPF LPF12"
@@ -371,7 +382,13 @@ static void handle_command(char *line) {
 #if CONFIG_ESP_SDR_UART_ENABLED
                   " DUALSERIAL"
 #endif
-                  "\n");
+                  "\n";
+            if(ON_SDIO) {
+                /* VFMRAW: phase_run.h.  VFM256: this transport carries every line of VFM 2 2 256 0 0 <sel> 0 (256 px, uncompressed, no
+                 * rate limit) */
+                char answer[sizeof(caps)+16];
+                snprintf(answer,sizeof(answer),"%.*s VFM256 VFMRAW\n",(int)sizeof(caps)-2,caps);reply(answer);
+            } else reply(caps);
         }
         else if(!strcmp(line,"RANGE?")){reply(RX_TUNING_RANGE_REPLY);}
 #if CONFIG_IDF_TARGET_ESP32C5 || CONFIG_IDF_TARGET_ESP32C61 || CONFIG_IDF_TARGET_ESP32C6

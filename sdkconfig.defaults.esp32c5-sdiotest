@@ -1,0 +1,4 @@
+# On top of sdkconfig.defaults.esp32c5 and sdkconfig.defaults.esp32c5-wtdkp4c5-s1: SDIO speed test (sdio_test.h)
+CONFIG_ESP_SDR_SDIO_TEST=y
+# UART0 only carries commands here (the frames go over SDIO): a rate every USB-UART adapter has
+CONFIG_ESP_SDR_UART_BAUD=115200

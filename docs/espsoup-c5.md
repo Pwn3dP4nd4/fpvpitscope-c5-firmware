@@ -334,6 +334,11 @@ VFL <seq> <t_us> <nlines> <px> <gap_in> <crc32> <tip_khz> <blank_khz> <st>   + n
 END VFM <frames> <blocks> <lost_in> <overruns> <lines> <lines_sent> <lines_dropped_rate> <why>
 ```
 
+Behind an ESP32-P4 (board WTDKP4C5-S1, [p4-bridge.md](p4-bridge.md)) `CAPS` has one more token, `VFM256`: the
+transport carries every line of `VFM 2 2 256 0 0 <sel> 0` (256 px, uncompressed, no rate limit, ~4.2 MB/s). It says
+nothing about the USB behind the P4, which can be full speed. On the SDIO link itself the C5 sends `VFS` instead of `VFL`,
+with the word sum of `VFMZ` in place of the CRC-32; the P4 turns it into `VFL`, so hosts never see it.
+
 Line record (little endian): `u16 line` (0 = no vertical sync yet), `u8 flags`
 (1 SYNC measured, 2 FIELD2, 4 VBI, 8 VLOCK, 16 VSYNC, 32 NTSC, 64 FULL),
 `u8 field_count`, `u32 t16` (sync edge in 1/16 µs since boot, mod 2³²), then

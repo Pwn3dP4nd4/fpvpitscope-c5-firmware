@@ -36,12 +36,16 @@
 #include "soc/gpio_sig_map.h"
 #include "soc/gpio_reg.h"
 #include "crc_fast.h"
+#include "parlio_pins.h"
+#if CONFIG_ESP_SDR_SDIO
+#include "sdio_link.h"
+#endif
 
 /* ------------------------------------------------------------ routing */
 /* Default pads: header pads on the ESP32-C5-DevKitC-1 and the XIAO ESP32-C5 (not USB 13/14, flash/PSRAM 15-22,
  * UART0 11/12, RGB LED 27, BOOT 28).  Measured loopback consistency (same DIAG signal on all lines):
  * GPIO 0-10, 23, 24 agree 100 %, GPIO 25 only 98.2 %, GPIO 26 94.8 % -> not used.  PPINS changes them. */
-static int8_t pc_pins[8] = {0, 1, 3, 4, 5, 7, 10, 23};
+static int8_t pc_pins[8] = PARLIO_PINS_DEFAULT;
 static uint8_t pc_map[8] = {6, 7, 8, 9, 16, 17, 18, 19}; /* PMAP: data line k <- MODEM_DIAG[pc_map[k]] (default I[9:6], Q[9:6]) */
 static unsigned pc_drive = 0;                             /* PDRIVE: GPIO_DRIVE_CAP_0..3 */
 static int pc_lsb = -1;                                   /* PLSB: window I[lsb+3:lsb]; -1 = AUTO (level check before a run) */
@@ -808,6 +812,29 @@ static void vfm_usb_adapt(vf_t *s) {
     s->rate_Bps = r;
     if (r < vfm_rate_min) vfm_rate_min = r;
 }
+#if CONFIG_ESP_SDR_SDIO_TEST
+/* Memory of the last VFM run (SDIO?): the SDIO buffers compete with it.  Without memory for the BitScrambler the run
+ * goes on with the CPU discriminator, and a hot buffer in LP SRAM is slow: neither shows in PSTAT? or DSTAT?. */
+static struct { bool bs; unsigned lp, heap, largest; } vfm_mem;   /* lp: bit per buffer: tab out bins runs spfx */
+static void vfm_mem_note(bool bs, const void *const *p, unsigned n) {
+    vfm_mem.bs = bs; vfm_mem.lp = 0;
+    for (unsigned k = 0; k < n; k++) if ((uintptr_t)p[k] >= 0x50000000u) vfm_mem.lp |= 1u << k;
+    vfm_mem.heap = heap_caps_get_free_size(MALLOC_CAP_DMA); vfm_mem.largest = heap_caps_get_largest_free_block(MALLOC_CAP_DMA);
+}
+#endif
+#if CONFIG_ESP_SDR_SDIO_TEST
+#define VFM_SDIO (burst_serial_port() == BURST_SERIAL_SDIO || burst_serial_frames() != BURST_FRAMES_PORT)
+#define VFM_WORD_SUM (burst_serial_port() == BURST_SERIAL_SDIO || burst_serial_frames() == BURST_FRAMES_SDIO_SUM)
+#elif CONFIG_ESP_SDR_SDIO
+#define VFM_SDIO (burst_serial_port() == BURST_SERIAL_SDIO)
+/* To the P4 the frames are called VFS and carry the word sum of VFMZ, ~4 cycles/byte less than the CRC-32: with it the
+ * CPU governor shed 3 % of the lines at px 256.  The P4 checks it and sends the host VFL with the CRC-32. */
+#define VFM_WORD_SUM VFM_SDIO
+#else
+#define VFM_SDIO 0
+#define VFM_WORD_SUM 0
+#endif
+#define VFM_RING (VFM_SDIO ? 8192u : 16384u)   /* SDIO: one frame (at most 24 x 264 bytes + header), its buffers do the rest */
 static bool vfm_run_p8(vf_t *s) {
     s->fin = 20000000; s->src = 1;
     if (!vf_init(s)) { reply("ERR vfm_args\n"); return false; }
@@ -823,7 +850,7 @@ static bool vfm_run_p8(vf_t *s) {
     vf_run_t *runs = heap_caps_malloc(384 * sizeof(vf_run_t), MALLOC_CAP_8BIT);
     uint8_t *zscr = vfz_mode ? heap_caps_malloc(VFZ_TAB * 4 + 4 * s->px + 8 + 260, MALLOC_CAP_8BIT) : NULL;   /* VFMZ table + encoder scratch */
     uint32_t *spfx = heap_caps_malloc(VF_SPFX * 4, MALLOC_CAP_8BIT);   /* fast slicer scratch (without it: the reference slicer) */
-    bool ring = tab && out && bins && runs && (!vc || cout) && (!vfz_mode || zscr) && ring_open_sz(16384);
+    bool ring = tab && out && bins && runs && (!vc || cout) && (!vfz_mode || zscr) && ring_open_sz(VFM_RING);
     if (!ring) {
         free(tab); free(out); free(bins); free(runs); free(cout); free(zscr); free(spfx);
         char e[64]; snprintf(e, sizeof(e), "ERR vfm_memory %u\n", (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)); reply(e); return false;
@@ -866,6 +893,9 @@ static bool vfm_run_p8(vf_t *s) {
     vfm_rate0 = vfm_rate_min = s->rate_Bps;
     memset(vfm_th, 0, sizeof(vfm_th)); memset(vfm_tmax, 0, sizeof(vfm_tmax)); uint32_t c_end = 0;
     const char *why = "stop";
+#if CONFIG_ESP_SDR_SDIO_TEST
+    vfm_mem_note(bsm, (const void *const[]){ tab, out, bins, runs, spfx }, 5);
+#endif
     int64_t last_progress = esp_timer_get_time(); unsigned last_tail = 0;
     for (;;) {
         uint32_t gap; int64_t t16;
@@ -911,8 +941,9 @@ static bool vfm_run_p8(vf_t *s) {
         if (++fb >= PFR || fnl + 6 > maxl) {
             if (fnl || ++idle >= 12) {        /* idle frames (nlines 0) keep the host informed while unlocked */
                 unsigned bytes = fbytes;
-                const uint32_t crc = s->z ? vfz_sum(out, bytes) : crcf(0, out, bytes);   /* VFZ: word sum, VFL: CRC-32 */
+                const uint32_t crc = s->z || VFM_WORD_SUM ? vfz_sum(out, bytes) : crcf(0, out, bytes);   /* VFZ: word sum, VFL: CRC-32 */
                 const int hl = vfm_hdr(h, s->z, seq, ft_us, fnl, s->px, pend_gap, crc, vf_khz(s, s->tip16), vf_khz(s, s->blank16), vf_state(s), bytes);
+                if (VFM_WORD_SUM && !s->z) h[2] = 'S';
                 if (!ring_frame(h, hl, out, bytes)) overruns++;
                 vfm_usb_adapt(s);
                 seq++; pend_gap = 0; idle = 0;
@@ -949,6 +980,9 @@ static bool vfm_run_p8(vf_t *s) {
             c_drop_seen = dr;
         }
         e.work_cyc += wc;
+#if CONFIG_ESP_SDR_SDIO
+        ring_pump(); sdio_link_poll();   /* no interrupt feeds the link: every block, not only with a frame */
+#endif
         char l[48]; if (burst_serial_poll_run_line(l, sizeof(l))) break;
         if (st_tail != last_tail || !ring_used()) { last_tail = st_tail; last_progress = esp_timer_get_time(); }
         if (esp_timer_get_time() - last_progress > 2000000) { why = "stalled"; break; }
@@ -1020,12 +1054,19 @@ static bool stream_plan_p8(unsigned out, unsigned *R1, unsigned *R2) {
     return false;
 }
 
+#if CONFIG_ESP_SDR_SDIO
+#include "phase_run.h"        /* VFMRAW */
+#endif
+
 /* ------------------------------------------------------------ commands */
 /* Runs before demod_command / cont_command: with VFMSRC 1 (default) VFM runs on the PARLIO ring, with STRSRC 1
  * (and no explicit hardware rate) STREAM8/16 does; everything else falls through to the dump-engine handlers. */
 static bool parlio_command(char *line) {
     unsigned n, rate, bits = 0; char extra; int32_t off = 0; int m;
     if (line[0] == 'P' && pc_command(line)) return true;
+#if CONFIG_ESP_SDR_SDIO
+    if (!strcmp(line, "VFMRAW")) { pr_run(); return true; }
+#endif
 #if defined(C5_BS_PROBE)
     if (sscanf(line, "VFMSRC %u %c", &n, &extra) == 1 && n <= 3) { vfm_src = n; reply("OK\n"); return true; }
     if (sscanf(line, "VBSK %d %c", (int *)&n, &extra) == 1 && (int)n >= -8 && (int)n <= 8) { vbs_k = (int)n; reply("OK\n"); return true; }

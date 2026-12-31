@@ -1,0 +1,9 @@
+# What runs for every line of P4RAW stays in the internal memory, not behind the cache of the flash
+[mapping:p4_bridge]
+archive: libmain.a
+entries:
+    if P4_APP_BRIDGE = y:
+        video (noflash)
+        draw_pool (noflash)
+    else:
+        * (default)
