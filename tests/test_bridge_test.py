@@ -181,8 +181,8 @@ class Jpeg(unittest.TestCase):
             self.run_it(port)
 
 
-def vfj640(seq, data=b'\xff\xd8 in colour \xff\xd9'):
-    return f'VFJ {seq} 5000 240 640 0 {zlib.crc32(data):08x} 60 {seq} {12 + 2 * (seq % 2)} -2100 350 {len(data)}\n'.encode() + data
+def vfj_colour(seq, data=b'\xff\xd8 in colour \xff\xd9'):
+    return f'VFJ {seq} 5000 240 528 0 {zlib.crc32(data):08x} 60 {seq} {12 + 2 * (seq % 2)} -2100 350 {len(data)}\n'.encode() + data
 
 
 class Raw(unittest.TestCase):
@@ -194,15 +194,15 @@ class Raw(unittest.TestCase):
             if line == 'CAPS':
                 return b'CAPS SPEC VFM256 VFMRAW\n'
             if line.startswith('P4BARS'):
-                return vfj640(0, line.split()[1].encode()) + b'\nOK\n'
+                return vfj_colour(0, line.split()[1].encode()) + b'\nOK\n'
             if line == 'VFMRAW':
                 port.raw = True
-                return b'OK VFMRAW 2048 16 4\n' + b''.join(map(vfj640, range(8)))
+                return b'OK VFMRAW 2048 16 4\n' + b''.join(map(vfj_colour, range(8)))
             if line == 'STOP' and getattr(port, 'raw', False):
                 port.raw = False
                 return b'END VFMRAW 90 90 0 0 0 stop\n'
             if line == 'P4RAW?':
-                return f'P4RAW packets 90 lost {lost} full 0 lines 900\n'.encode()
+                return f'P4RAW packets 90 lost {lost} full 0 lines 900 painter0 60 painter1 40 waits 0 packet_cycles 30000 luma_cycles 6000 colour_cycles 9000\n'.encode()
             if line == 'PSTAT?':
                 return b'PSTAT blocks 90 cpb 4.10\n'
             if line.startswith('VFM '):
@@ -226,7 +226,12 @@ class Raw(unittest.TestCase):
         self.assertEqual([c for c in port.asked if c.startswith(('P4BARS', 'P4RAW ', 'VFM', 'P4JPEG'))],
                          ['P4BARS 013', 'P4BARS 031', 'P4BARS 102', 'P4RAW 850 60 102', 'VFMRAW', 'P4RAW 850 5 102', 'VFMRAW', 'P4RAW 0 0 102',
                           'VFMSRC 2', 'VFMZ 0', 'P4JPEG 850', 'VFM 2 2 256 0 0 1 0', 'P4JPEG 0'])
-        self.assertEqual({p.name for p in Path(self.temp.name).glob('*.mjpeg')}, {'640-detalle.mjpeg', '640-fluido.mjpeg', 'jpeg-256.mjpeg'})
+        self.assertEqual({p.name for p in Path(self.temp.name).glob('*.mjpeg')}, {'color-detalle.mjpeg', 'color-fluido.mjpeg', 'jpeg-256.mjpeg'})
+
+    def test_says_where_the_time_goes(self):
+        said = bt.speed({'packet_cycles': '30000', 'luma_cycles': '6000', 'colour_cycles': '9000', 'painter0': '60', 'painter1': '40'})
+        self.assertIn('25000 cycles per line', said)
+        self.assertIn('60 % of core 0', said)
 
     def test_lost_packets_are_told(self):
         found = self.run_it(self.bridge(lost=4))
@@ -236,12 +241,12 @@ class Raw(unittest.TestCase):
     def test_fields_that_come_after_the_end_do_not_hide_the_answers(self):
         port = self.bridge()                           # on the board: the P4 still had some to send
         answer = port.answer
-        port.answer = lambda line: vfj640(8, bytes(range(128, 256)) * 20) + answer(line) if line == 'P4RAW?' else answer(line)
+        port.answer = lambda line: vfj_colour(8, bytes(range(128, 256)) * 20) + answer(line) if line == 'P4RAW?' else answer(line)
         self.assertEqual(self.run_it(port), [])
 
     def test_the_end_is_seen_with_a_field_behind_it(self):
         port = self.bridge()
-        port.out = b'END VFMRAW 90 90 0 0 0 stop\n' + vfj640(8, bytes(5000))
+        port.out = b'END VFMRAW 90 90 0 0 0 stop\n' + vfj_colour(8, bytes(5000))
         t0 = time.monotonic()
         bt.Host(port).collect(b'END VFMRAW', 3)
         self.assertLess(time.monotonic() - t0, 1)
@@ -253,7 +258,7 @@ class Raw(unittest.TestCase):
         found = self.run_it(port)
         self.assertEqual(len(found), 2)
         self.assertTrue(all(f.isascii() and f.isprintable() for f in found), found)
-        self.assertTrue((Path(self.temp.name) / '640-detalle.mjpeg').exists())
+        self.assertTrue((Path(self.temp.name) / 'color-detalle.mjpeg').exists())
 
     def test_an_old_c5_says_to_flash(self):
         with self.assertRaisesRegex(bt.TestError, '-Flash'):
