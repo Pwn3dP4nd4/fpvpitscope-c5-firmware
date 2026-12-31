@@ -102,7 +102,7 @@ def check_fields(data, run=b'VFM'):
     if not data.startswith(b'OK ' + run):
         raise TestError(f'VFM -> {bytes(data[:60])!r}')
     at = data.index(b'\n') + 1
-    fields_, bad, stray, rows, rows_missing, quality, last, times = [], 0, 0, 0, 0, 0, -1, []     # fields_: (state, JPEG)
+    fields_, bad, stray, rows, rows_missing, quality, last, times, qualities = [], 0, 0, 0, 0, 0, -1, [], []     # fields_: (state, JPEG)
     while at < end_at:
         m = VFJ.match(data, at)
         if not m:
@@ -118,10 +118,11 @@ def check_fields(data, run=b'VFM'):
             continue
         fields_.append((state, picture_))
         times.append(int(data[at:m.end()].split()[2]))
+        qualities.append(q)
         rows, rows_missing, quality, at = rows + n_rows, rows_missing + n_missing, quality + q, stop
     return dict(fields=fields_, bad=bad, stray=stray, missing=last + 1 - len(fields_) - bad, rows=rows, rows_missing=rows_missing,
                 quality=quality / max(1, len(fields_)), overruns=int(end.split()[5]),
-                stops=pauses(times))
+                stops=pauses(times), qualities=(min(qualities, default=0), max(qualities, default=0)))
 
 
 def pauses(times):
@@ -394,6 +395,7 @@ def record_raw(h, name, mode, seconds, out, log):
     n = len(v['fields'])
     log(f"{name}: {n / seconds:.1f} fields/s, {100 * (1 - v['rows_missing'] / max(1, v['rows'])):.1f} % of their lines, "
         f"{sum(len(p) for _, p in v['fields']) / seconds / 1e6:.2f} MB/s, quality {v['quality']:.0f}, {v['bad']} bad and {v['missing']} missing fields, {v['stray']} stray bytes; "
+        f"quality from {v['qualities'][0]} to {v['qualities'][1]}; "
         f"longest stop {v['stops'][0]} ms, {v['stops'][1]} of more than 100")
     if n and mode.startswith('P4H264'):
         sizes = [[len(p) for s, p in v['fields'] if bool(s & KEY) == key] for key in (True, False)]
@@ -410,6 +412,8 @@ def record_raw(h, name, mode, seconds, out, log):
         return [f'{name}: no picture']
     lost = int(f['lost'])
     log(f'  {speed(f)}')
+    if int(f.get('failed', 0)) or int(f.get('h264_big', 0)):
+        found.append(f"{name}: {f['failed']} fields that the encoder could not do (error {f.get('h264_error', '?')}), {f.get('h264_big', 0)} too big")
     if lost or int(f['full']) or v['overruns']:
         found.append(f"{name}: {lost} packets lost between the chips, {f['full']} that the decoder had no time for, {v['overruns']} overruns in the C5")
     if v['bad'] or v['missing'] or v['stray']:

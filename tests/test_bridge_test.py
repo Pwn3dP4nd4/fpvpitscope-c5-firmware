@@ -320,6 +320,12 @@ class H264(RawBridge, unittest.TestCase):
         self.assertEqual(self.run_it(port), [])
         self.assertEqual(self.modes(port), ['P4H264 220 44 102', 'P4RAW 220 5 102', 'P4RAW 0 0 102'])
 
+    def test_fields_that_the_encoder_could_not_do_are_told(self):
+        port = self.bridge()
+        answer = port.answer
+        port.answer = lambda line: answer(line).replace(b' lines 900', b' lines 900 failed 3 h264_big 1 h264_error -4') if line == 'P4RAW?' else answer(line)
+        self.assertIn('3 fields that the encoder could not do (error -4), 1 too big', self.run_it(port)[0])
+
     def test_how_long_the_picture_stops(self):
         self.assertEqual(bt.pauses([0, 16000, 50000, 200000, 216000]), (150, 1))
         self.assertEqual(bt.pauses([]), (0, 0))

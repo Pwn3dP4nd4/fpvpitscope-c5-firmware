@@ -118,6 +118,11 @@ chips. El de 850 kB/s no se midió, porque no cabía:
 | `h264-220` | 41,0 | 0,23 | 154 de 48799 (0,3 %) | Buena, algo más suave |
 | `jpeg-220` | 39,7 | 0,25 | 22 de 48700 | A bloques, casi sin color |
 
+En directo, sin embargo, la imagen se paraba 1 s de vez en cuando y pasaba de nítida a borrosa una y otra vez. Medido el mismo
+día, a 850 kB/s: el control de calidad de esp_h264 llevaba el QP de 10 a 40 y vuelta cada 25 imágenes, los campos pasaron de
+80 kB, y el que no cupo en los 96 kB del búfer paró el codificador 1 s, su plazo. Desde el 0.7.2 el QP lo decide
+`p4/main/h264_rate.c` (el mismo para los dos campos, entre 20 y el máximo) y el búfer es de 256 kB: **sin probar en la placa**.
+
 Un campo tarda como mucho 3 ms. Quedan libres 10,7 kB de memoria interna para DMA, de 95,8: poco margen. El P4 comprime los mismos campos con su periférico H.264 en vez del JPEG. Cada campo de
 la imagen va en su propio flujo, y cada uno se predice del suyo: en uno solo, la media línea que los separa costaba entre un 20 y un
 50 % más (simulado con x264 y campos grabados con la placa). En esa simulación, con unos 0,27 MB/s se ve como el JPEG con cerca del
@@ -136,9 +141,10 @@ salta. Así también sirve en los puertos del PC que solo dan 0,27 MB/s.
 | `P4H264 <kB/s> <QP máximo> <yuv>` | P4 | Como `P4RAW`, en H.264; `yuv` ha de ser `102`. `P4RAW 0 0` lo quita y devuelve sus 82 kB de memoria interna |
 | `P4BARS <yuv> h264` | P4 | Las barras, en H.264 |
 
-Los campos salen como `VFH`, igual que `VFJ` pero con el QP máximo en lugar de la calidad y con 16 más en el estado si es una imagen
+Los campos salen como `VFH`, igual que `VFJ` pero con el QP en lugar de la calidad y con 16 más en el estado si es una imagen
 entera; hay una cada 15 en cada flujo. Tras perder un campo, el flujo no vale hasta la siguiente. El flujo no dice que el negro es 0
-y el blanco 255: quien lo decodifique lo ha de saber. `h264_max_us` de `P4RAW?`: lo que más ha tardado un campo.
+y el blanco 255: quien lo decodifique lo ha de saber. `h264_max_us` de `P4RAW?`: lo que más ha tardado un campo; `failed` y `h264_error`: campos que no
+se pudieron comprimir, y por qué; `h264_big`: los de más de 96 kB, que no se mandan.
 
 ## Resultados
 
