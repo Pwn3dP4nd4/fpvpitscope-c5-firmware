@@ -121,7 +121,14 @@ chips. El de 850 kB/s no se midió, porque no cabía:
 En directo, sin embargo, la imagen se paraba 1 s de vez en cuando y pasaba de nítida a borrosa una y otra vez. Medido el mismo
 día, a 850 kB/s: el control de calidad de esp_h264 llevaba el QP de 10 a 40 y vuelta cada 25 imágenes, los campos pasaron de
 80 kB, y el que no cupo en los 96 kB del búfer paró el codificador 1 s, su plazo. Desde el 0.7.2 el QP lo decide
-`p4/main/h264_rate.c` (el mismo para los dos campos, entre 20 y el máximo) y el búfer es de 256 kB: **sin probar en la placa**.
+`p4/main/h264_rate.c` (el mismo para los dos campos, entre 20 y el máximo) y el búfer es de 256 kB. **Probado el 2026-12-31** con la cámara quieta: ninguna parada de más de 50 ms, y
+
+| Modo | Campos/s | MB/s | QP |
+|---|---|---|---|
+| `h264-850` | 30,4 | 0,84 | 22 a 28 |
+| `h264-400` | 39,2 | 0,41 | 27 a 30 |
+| `h264-220` | 40,2 | 0,23 | 29 a 33 |
+| `jpeg-850` | 30,8 | 0,80 | calidad 60 |
 
 Un campo tarda como mucho 3 ms. Quedan libres 10,7 kB de memoria interna para DMA, de 95,8: poco margen. El P4 comprime los mismos campos con su periférico H.264 en vez del JPEG. Cada campo de
 la imagen va en su propio flujo, y cada uno se predice del suyo: en uno solo, la media línea que los separa costaba entre un 20 y un
