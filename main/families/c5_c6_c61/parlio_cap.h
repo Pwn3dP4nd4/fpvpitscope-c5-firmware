@@ -1054,12 +1054,19 @@ static bool stream_plan_p8(unsigned out, unsigned *R1, unsigned *R2) {
     return false;
 }
 
+#if CONFIG_ESP_SDR_SDIO
+#include "phase_run.h"        /* VFMRAW */
+#endif
+
 /* ------------------------------------------------------------ commands */
 /* Runs before demod_command / cont_command: with VFMSRC 1 (default) VFM runs on the PARLIO ring, with STRSRC 1
  * (and no explicit hardware rate) STREAM8/16 does; everything else falls through to the dump-engine handlers. */
 static bool parlio_command(char *line) {
     unsigned n, rate, bits = 0; char extra; int32_t off = 0; int m;
     if (line[0] == 'P' && pc_command(line)) return true;
+#if CONFIG_ESP_SDR_SDIO
+    if (!strcmp(line, "VFMRAW")) { pr_run(); return true; }
+#endif
 #if defined(C5_BS_PROBE)
     if (sscanf(line, "VFMSRC %u %c", &n, &extra) == 1 && n <= 3) { vfm_src = n; reply("OK\n"); return true; }
     if (sscanf(line, "VBSK %d %c", (int *)&n, &extra) == 1 && (int)n >= -8 && (int)n <= 8) { vbs_k = (int)n; reply("OK\n"); return true; }

@@ -384,10 +384,10 @@ static void handle_command(char *line) {
 #endif
                   "\n";
             if(ON_SDIO) {
-                /* VFM256: this transport carries every line of VFM 2 2 256 0 0 <sel> 0 (256 px, uncompressed, no
+                /* VFMRAW: phase_run.h.  VFM256: this transport carries every line of VFM 2 2 256 0 0 <sel> 0 (256 px, uncompressed, no
                  * rate limit) */
-                char answer[sizeof(caps)+8];
-                snprintf(answer,sizeof(answer),"%.*s VFM256\n",(int)sizeof(caps)-2,caps);reply(answer);
+                char answer[sizeof(caps)+16];
+                snprintf(answer,sizeof(answer),"%.*s VFM256 VFMRAW\n",(int)sizeof(caps)-2,caps);reply(answer);
             } else reply(caps);
         }
         else if(!strcmp(line,"RANGE?")){reply(RX_TUNING_RANGE_REPLY);}

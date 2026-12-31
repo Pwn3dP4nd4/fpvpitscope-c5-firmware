@@ -85,10 +85,10 @@ int main(void) {
  command("TRANSPORT?");assert(!strcmp(response,"TRANSPORT UART 921600\n"));
  char wired[256];command("CAPS");strcpy(wired,response);assert(!strstr(wired,"VFM256"));
 #if CONFIG_ESP_SDR_SDIO
- /* over SDIO: the same tokens and one more */
+ /* over SDIO: the same tokens and two more */
  serial_port=BURST_SERIAL_SDIO;
  command("TRANSPORT?");assert(!strncmp(response,"TRANSPORT SDIO ",15));
- command("CAPS");assert(!strncmp(response,wired,strlen(wired)-1) && !strcmp(response+strlen(wired)-1," VFM256\n"));
+ command("CAPS");assert(!strncmp(response,wired,strlen(wired)-1) && !strcmp(response+strlen(wired)-1," VFM256 VFMRAW\n"));
  serial_port=1;
 #endif
  command("LIMITS?");

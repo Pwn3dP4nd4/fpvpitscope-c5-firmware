@@ -101,9 +101,12 @@ void burst_serial_init(void) {
     ESP_ERROR_CHECK(uart_flush_input(UART_NUM_0));
 #endif
 #if CONFIG_ESP_SDR_SDIO
-    if (sdio_link_init()) (void)sdio_link_config(SDIO_BUF_SIZE, SDIO_BUFS);
+    if (sdio_link_init()) (void)burst_serial_sdio_buffers();
 #endif
 }
+#if CONFIG_ESP_SDR_SDIO
+bool burst_serial_sdio_buffers(void) { return sdio_link_config(SDIO_BUF_SIZE, SDIO_BUFS); }
+#endif
 
 burst_serial_port_t burst_serial_port(void) { return active_port; }
 unsigned burst_serial_baud(void) {
