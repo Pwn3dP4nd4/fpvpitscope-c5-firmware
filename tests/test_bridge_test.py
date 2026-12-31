@@ -3,6 +3,7 @@ from pathlib import Path
 import struct
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 import zlib
@@ -231,6 +232,28 @@ class Raw(unittest.TestCase):
         found = self.run_it(self.bridge(lost=4))
         self.assertEqual(len(found), 2)
         self.assertIn('4 packets lost', found[0])
+
+    def test_fields_that_come_after_the_end_do_not_hide_the_answers(self):
+        port = self.bridge()                           # on the board: the P4 still had some to send
+        answer = port.answer
+        port.answer = lambda line: vfj640(8, bytes(range(128, 256)) * 20) + answer(line) if line == 'P4RAW?' else answer(line)
+        self.assertEqual(self.run_it(port), [])
+
+    def test_the_end_is_seen_with_a_field_behind_it(self):
+        port = self.bridge()
+        port.out = b'END VFMRAW 90 90 0 0 0 stop\n' + vfj640(8, bytes(5000))
+        t0 = time.monotonic()
+        bt.Host(port).collect(b'END VFMRAW', 3)
+        self.assertLess(time.monotonic() - t0, 1)
+
+    def test_the_video_is_kept_and_the_error_can_be_printed_without_an_answer(self):
+        port = self.bridge()
+        answer = port.answer
+        port.answer = lambda line: b'\xff\xd8\x81 \nERR p4_command\n' if line == 'P4RAW?' else answer(line)
+        found = self.run_it(port)
+        self.assertEqual(len(found), 2)
+        self.assertTrue(all(f.isascii() and f.isprintable() for f in found), found)
+        self.assertTrue((Path(self.temp.name) / '640-detalle.mjpeg').exists())
 
     def test_an_old_c5_says_to_flash(self):
         with self.assertRaisesRegex(bt.TestError, '-Flash'):

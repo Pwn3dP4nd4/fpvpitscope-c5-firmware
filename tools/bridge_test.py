@@ -17,6 +17,7 @@ import struct
 import subprocess
 import sys
 import time
+import traceback
 import zlib
 from pathlib import Path
 
@@ -187,9 +188,10 @@ class Host:
             piece = self.port.read(self.read_size or max(1, min(self.port.in_waiting, 1 << 20)))
             if piece:
                 data.append(piece)
-                tail = (tail + piece)[-1024:]
-                if ends.search(tail):
+                tail += piece
+                if ends.search(tail):         # there may be fields behind it
                     break
+                tail = tail[-1024:]
             if stop_after is not None and time.monotonic() - t0 > stop_after:
                 self.port.write(b'STOP\n')
                 stop_after = None
@@ -198,11 +200,21 @@ class Host:
     def ask(self, command, prefix='OK'):
         self.port.reset_input_buffer()
         self.port.write((command + '\n').encode())
-        data = self.collect(prefix.encode(), 2.0).decode('ascii', 'replace')
-        for line in data.splitlines():
-            if line.startswith(prefix):
-                return line
-        raise TestError(f'{command} -> {data.strip()[:80] or "no answer"}')
+        data = self.collect(prefix.encode(), 2.0)
+        # the last one: it may come right behind the end of a picture, which has no line feed
+        found = re.findall(re.escape(prefix.encode()) + rb'[ -~]*(?=\r?\n)', data)
+        if found:
+            return found[-1].decode()
+        raise TestError(f'{command} -> {ascii(data.strip()[-80:]) if data.strip() else "no answer"}')
+
+    def drain(self, timeout=5.0, quiet=0.3):
+        """Until nothing more comes: the P4 still sends the fields it had when the run ended"""
+        t0 = last = time.monotonic()
+        while time.monotonic() - last < quiet:
+            if self.port.read(max(1, self.port.in_waiting)):
+                last = time.monotonic()
+            if last - t0 > timeout:
+                raise TestError('it does not stop sending')
 
 
 def start(port, log):
@@ -352,17 +364,18 @@ def record_raw(h, name, quality, order, seconds, out, log):
     h.port.reset_input_buffer()
     h.port.write(b'VFMRAW\n')
     v = check_fields(h.collect(b'END VFMRAW', seconds + 8, stop_after=seconds), b'VFMRAW')
-    time.sleep(0.5)                       # what was being sent when it stopped
-    p4, c5 = h.ask('P4RAW?', 'P4RAW'), h.ask('PSTAT?', 'PSTAT')
     n = len(v['fields'])
     log(f"{name}: {n / seconds:.1f} fields/s, {100 * (1 - v['rows_missing'] / max(1, v['rows'])):.1f} % of their lines, "
         f"{sum(len(p) for _, p in v['fields']) / seconds / 1e6:.2f} MB/s, quality {v['quality']:.0f}, {v['bad']} bad and {v['missing']} missing fields, {v['stray']} stray bytes")
+    if n:
+        save_fields(Path(out), v['fields'], log, f'640-{name}', seconds)
+    h.drain()
+    p4, c5 = h.ask('P4RAW?', 'P4RAW'), h.ask('PSTAT?', 'PSTAT')
     log('  ' + p4)
     log('  ' + c5)
     f, found = fields(p4), []
     if not n:
         return [f'{name}: no picture']
-    save_fields(Path(out), v['fields'], log, f'640-{name}', seconds)
     lost = int(f['lost'])
     if lost or int(f['full']) or v['overruns']:
         found.append(f"{name}: {lost} packets lost between the chips, {f['full']} that the decoder had no time for, {v['overruns']} overruns in the C5")
@@ -485,6 +498,7 @@ def main():
     a = p.parse_args()
     import serial                          # pyserial, part of the ESP-IDF environment
     told = []
+    sys.stdout.reconfigure(errors='replace')      # the console may not have a character
 
     def log(text):
         told.append(text)
@@ -510,6 +524,9 @@ def main():
                 found = problems(run(port, a.freq, a.seconds, log))
         except TestError as e:
             found = [str(e)]
+        except Exception as e:             # the results so far are written all the same
+            traceback.print_exc()
+            found = [repr(e)]
     log('RESULT ' + ('; '.join(found) or 'OK'))
     if a.out:
         with open(a.out, 'w', encoding='utf-8') as f:
