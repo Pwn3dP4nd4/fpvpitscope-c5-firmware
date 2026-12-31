@@ -26,7 +26,8 @@
 #define STRIPS 6u                 /* being drawn and copied: 3 ms, 52 kB */
 #define FIELDS 6u                 /* being drawn, waiting and being sent: three frames */
 #define FIELD_BYTES (VIDEO_LINE_BYTES * VIDEO_ROWS_MAX)
-#define CODED_SIZE (96u * 1024)
+#define CODED_SIZE (96u * 1024)   /* the most that the host takes */
+#define ROOM (H264_ENC_ROOM > CODED_SIZE ? H264_ENC_ROOM : CODED_SIZE)
 #define ALIGN 128u
 #define STATE_COLOUR 8u
 #define STATE_KEY 16u
@@ -51,7 +52,7 @@ static bool frame_on;
 static uint32_t field_seq;
 static volatile unsigned quality;
 /* of the last run */
-static struct { uint32_t packets, lost, full, backlog_max, sent, failed, waits, by_hand; int64_t t0, t1, busy_us, drew_us[2]; uint32_t parts[2]; } st;
+static struct { uint32_t packets, lost, full, backlog_max, sent, failed, waits, by_hand, big; int64_t t0, t1, busy_us, drew_us[2]; uint32_t parts[2]; } st;
 static uint32_t least[4];         /* cycles of each work without interruptions: LEAST_* */
 enum { LEAST_FEED, LEAST_LUMA = DRAW_LUMA, LEAST_COLOUR = DRAW_COLOUR };
 static uint32_t next_seq; static bool restart;    /* a new run whose first packet has not entered the ring */
@@ -225,10 +226,11 @@ static void send_h264(const drawn_t *d) {
         if (us > 0) h264_enc_fps((unsigned)((PACE_FRAMES * 1000000ll + us / 2) / us));
         frames = 1; since = w->t_us;
     }
-    bool key = false;
-    const size_t n = h264_enc_field(w->second, d->page->image, coded, CODED_SIZE, &key);
+    bool key = false; unsigned qp = 0;
+    const size_t n = h264_enc_field(w->second, d->page->image, coded, ROOM, &key, &qp);
     if (!n) st.failed++;
-    again = !n || !send_coded(d, cfg.qp_max, key * STATE_KEY, n);
+    if (n > CODED_SIZE) st.big++;
+    again = !n || n > CODED_SIZE || !send_coded(d, qp, key * STATE_KEY, n);
 }
 
 static void send_jpeg(const drawn_t *d) {
@@ -288,7 +290,7 @@ static bool allocate(void) {
     if (!q_drawn && !(q_drawn = xQueueCreate(FIELDS + 1, sizeof(drawn_t)))) return false;
     if (!ring && !(ring = internal(RING * sizeof(packet_t)))) return false;
     if (!h264_lock && !(h264_lock = xSemaphoreCreateMutex())) return false;
-    if (!coded && !(coded = psram(CODED_SIZE))) return false;
+    if (!coded && !(coded = psram(ROOM))) return false;
     if (!video && !(video = heap_caps_calloc(1, video_size(), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT))) return false;
     if (!pool) {
         if (!(pool = heap_caps_calloc(1, sizeof(*pool), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT))) return false;
@@ -323,9 +325,9 @@ void raw_video_off(void) {
 static size_t code_bars(const uint8_t *image, unsigned rows, unsigned quality, bool h264) {
     if (!h264) return jpeg_enc_colour(image, VIDEO_PX, rows, quality, coded, CODED_SIZE);
     const h264_enc_cfg_t c = { .px = VIDEO_PX, .rows = rows, .kBps = 2000, .qp_max = 20 };
-    bool key;
+    bool key; unsigned qp;
     xSemaphoreTake(h264_lock, portMAX_DELAY);
-    const size_t n = h264_enc_open(&c) ? h264_enc_field(false, image, coded, CODED_SIZE, &key) : 0;
+    const size_t n = h264_enc_open(&c) ? h264_enc_field(false, image, coded, ROOM, &key, &qp) : 0;
     h264_enc_close();
     xSemaphoreGive(h264_lock);
     return n;
@@ -349,12 +351,12 @@ int raw_video_stats(char *s, size_t size) {
     int n = snprintf(s, size, "P4RAW packets %" PRIu32 " lost %" PRIu32 " full %" PRIu32 " backlog_max %" PRIu32 " decoder_busy %u lines %" PRIu32 " synced %" PRIu32
                     " drawn %" PRIu32 " fields %" PRIu32 " passed %" PRIu32 " sent %" PRIu32 " failed %" PRIu32 " relocks %" PRIu32 " colour %d quality %u jpeg_max_us %" PRIu32
                     " painter0 %u painter1 %u waits %" PRIu32 " packet_cycles %" PRIu32 " luma_cycles %" PRIu32 " colour_cycles %" PRIu32
-                    " parts0 %" PRIu32 " parts1 %" PRIu32 " by_hand %" PRIu32 " memory %u h264_max_us %" PRIu32,
+                    " parts0 %" PRIu32 " parts1 %" PRIu32 " by_hand %" PRIu32 " memory %u h264_max_us %" PRIu32 " h264_big %" PRIu32 " h264_error %d",
                     st.packets, st.lost, st.full, st.backlog_max, us > 0 ? (unsigned)(100 * st.busy_us / us) : 0, v.lines, v.synced, v.drawn, v.fields, v.passed, st.sent,
                     st.failed, v.relocks, v.colour, quality, jpeg_enc_max_us(),
                     us > 0 ? (unsigned)(100 * st.drew_us[0] / us) : 0, us > 0 ? (unsigned)(100 * st.drew_us[1] / us) : 0, st.waits,
                     least[LEAST_FEED], least[LEAST_LUMA], least[LEAST_COLOUR], st.parts[0], st.parts[1], st.by_hand,
-                    (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA), h264_enc_max_us());
+                    (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA), h264_enc_max_us(), st.big, h264_enc_error());
     /* % of a core during the run, interruptions included */
     for (unsigned k = 0; k < TASKS; k++) n += snprintf(s + n, size - (size_t)n, " cpu_%s %u", task_name[k], us > 0 ? (unsigned)(100ull * (task_time(k) - task_t0[k]) / (uint64_t)us) : 0);
     return n + snprintf(s + n, size - (size_t)n, "\n");
