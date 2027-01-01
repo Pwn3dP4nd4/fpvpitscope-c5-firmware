@@ -338,6 +338,7 @@ FFMPEG_TIMEOUT = 60
 # --h264: (name, kB/s, largest QP): what fits in a good port and in a slow one; JPEG with the same bytes, to compare
 H264_MODES = (('h264-850', 850, 36), ('h264-400', 400, 40), ('h264-220', 220, 44))
 JPEG_MODES = (('jpeg-850', 850, 60), ('jpeg-220', 220, 5))      # the first, what FPV-PitScope asked for before H.264
+DRAW_CRC = '4c1a1586'                 # of the rows of P4VEC, as the host draws them (tests/test_p4_video.py)
 USB_SHARE = 0.95                      # of what the USB gives alone
 KEY = 16                              # state of a field in H.264: a whole picture
 FULL_RANGE = 'scale=in_range=pc:out_range=pc:in_color_matrix=bt601'          # the stream does not say it
@@ -382,6 +383,14 @@ def speed(f):
     line = int(f['packet_cycles']) // 3 + int(f['luma_cycles']) + int(f['colour_cycles'])      # a packet: 3 lines or more
     return (f"P4: at least {line} cycles per line (find {int(f['packet_cycles']) // 3}, luma {f['luma_cycles']}, colour {f['colour_cycles']}); "
             f"core 0: link {f['cpu_link']} %, painter {f['cpu_painter']} %; core 1: bridge {f['cpu_bridge']} %, decoder {f['cpu_decoder']} %, sender {f['cpu_sender']} %")
+
+
+def check_drawing(h, log):
+    """Before any video: does the P4 draw as the tests on the host?  Returns what is wrong"""
+    answer = h.ask('P4VEC', 'P4VEC')
+    log(answer)
+    crc = fields(answer)['crc']
+    return [] if crc == DRAW_CRC else [f'the vector instructions do not draw as on the host: crc {crc} instead of {DRAW_CRC}']
 
 
 def record_raw(h, name, mode, seconds, out, log):
@@ -429,6 +438,7 @@ def run_raw(port, freq, seconds, out, log=print):
         return found
     if 'VFMRAW' not in h.ask('CAPS', 'CAPS').split():
         raise TestError('the C5 does not know VFMRAW: run it with -Flash')
+    found += check_drawing(h, log)
     order = find_order(h, out, log)
     for command in (f'FREQ {freq - LO_BELOW_MHZ}', f'GAIN MANUAL {GAIN}'):
         h.ask(command)
@@ -449,7 +459,7 @@ def run_h264(port, freq, seconds, out, log=print):
     log(f'USB {usb}: {rate:.0f} kB/s')
     if 'VFMRAW' not in h.ask('CAPS', 'CAPS').split():
         raise TestError('the C5 does not know VFMRAW: run it with -Flash')
-    order, found = 'P4BARS 102 h264', []
+    order, found = 'P4BARS 102 h264', check_drawing(h, log)
     h.port.reset_input_buffer()
     h.port.write(f'{order}\n'.encode())
     data = h.collect(b'\nOK', 3)

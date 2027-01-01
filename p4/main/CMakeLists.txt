@@ -1,5 +1,5 @@
 if(CONFIG_P4_APP_BRIDGE)
-    set(app "bridge_main.c" "bridge.c" "usb_port.c" "picture.c" "jpeg_enc.c" "h264_enc.c" "h264_rate.c" "video.c" "draw_pool.c" "raw_video.c")
+    set(app "bridge_main.c" "bridge.c" "usb_port.c" "picture.c" "jpeg_enc.c" "h264_enc.c" "h264_rate.c" "video.c" "video_draw.c" "draw_pool.c" "raw_video.c")
     set(shared "../../main/families/c5_c6_c61")            # demod_dsp.h: the line logic of the C5
 else()
     set(app "sdio_test.c" "link_check.c")

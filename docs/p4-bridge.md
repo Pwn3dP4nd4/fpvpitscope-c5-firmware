@@ -95,12 +95,29 @@ Antes comprime unas barras de color conocidas para averiguar en qué orden toma 
 - `decoder_busy`: % del tiempo que hay señal por buscar (incluye las pausas por otras tareas); `cpu_*`: % de un
   núcleo que usa cada tarea. `packet_cycles`, `luma_cycles` y `colour_cycles`: lo mínimo que tarda cada parte, sin interrupciones.
   Una línea dura unos 25400 ciclos de cada núcleo.
+
+Desde el 0.8.0 el brillo y el color se dibujan con las instrucciones vectoriales del P4 (`p4/main/pie.h` y `video_draw.c`).
+**Probado en la 1V3 el 2027-01-02** (NTSC, VTX en R6, USB a 0,97 MB/s):
+
+| | 0.7.2 | 0.8.0 |
+|---|---|---|
+| Ciclos por línea, como poco: brillo / color | 7287 / unos 17500 | 2150 / 4940 |
+| Campos/s en H.264 a 850, 400 y 220 kB/s | 30, 39 y 40 | 55, 59 y 59 |
+| Campos/s en JPEG a 850 y 220 kB/s | 31 y 40 | 35 y 60 |
+| Paquetes que el decodificador no pudo tomar | de 32 a 480 | de 24 a 29 |
+
+El decodificador ya da todos los campos de la señal: a 850 kB/s el límite es el USB. Los 24-29 paquetes (unos 5 ms) salen iguales
+en todos los modos; parece cosa del arranque, sin comprobar.
+
+En el PC esas instrucciones son las mismas operaciones en C; para saber que el chip hace lo mismo, `P4VEC`
+dibuja ocho filas conocidas y da su CRC-32, que `bridge_test.py` compara con el de las pruebas del PC antes de cada medida.
 - `passed`: campos que no se dibujaron porque no cabían por el USB o no daba tiempo.
 
 | Orden | Quién | Qué hace |
 |---|---|---|
 | `P4RAW <kB/s> <calidad mínima> [<yuv>]` | P4 | Activa el decodificador; `P4RAW 0 0` lo quita. `yuv`: sitio de Y, U y V en la imagen (`013`) |
 | `P4BARS <yuv>` | P4 | Un campo con las barras |
+| `P4VEC` | P4 | CRC-32 de ocho filas conocidas y ciclos de cada parte del dibujo. No durante un vídeo |
 | `P4RAW?` | P4 | Contadores de la última vez |
 | `VFMRAW` | C5 | Manda los paquetes (`main/common/phase_proto.h`) hasta que llegue cualquier línea. Solo por SDIO |
 

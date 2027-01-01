@@ -8,6 +8,7 @@
  *     ms=, snr= (dB in 40 MHz), off= (Hz, carrier at blanking), dev= (Hz per volt), ppm=, lose= (every how many packets
  *     one is lost), pol=-1, pass= (fields let pass between those drawn), out= (raw YUYV of both fields)
  *     threads= (how many draw the lines, draw_pool.h, besides the decoder when they fall behind; 0: only it)
+ *   video_host draw                                video_draw_test, its eight rows, on stdout
  *   video_host bars <y> <u> <v>                    the bars of video_bars, one field, on stdout
  * The picture: colour bars on the top 45 %, then a white bar 0.4 us wide and black/white stripes of 1.25 MHz, then six
  * grey steps. */
@@ -84,7 +85,7 @@ static double gauss(void) { return sqrt(-2 * log(uniform())) * cos(2 * PI * unif
 
 static uint8_t field[2][VIDEO_LINE_BYTES * VIDEO_ROWS_MAX], work[4][VIDEO_LINE_BYTES * VIDEO_ROWS_MAX];
 static video_page_t page[4];
-static uint8_t strips[3][VIDEO_STRIP_BYTES];
+static uint8_t strips[3][VIDEO_STRIP_BYTES] __attribute__((aligned(16)));
 static video_strip_t strip_[3];
 static _Atomic bool taken[4], strip_taken[3], over;
 static int pass, since;
@@ -131,15 +132,27 @@ static const char *option(int argc, char **argv, const char *name, const char *o
     return other;
 }
 
+static uint32_t no_clock(void) { return 0; }
+static void binary_stdout(void) {
+#ifdef _WIN32
+    _setmode(_fileno(stdout), _O_BINARY);
+#endif
+}
+
 int main(int argc, char **argv) {
     static const video_order_t yuyv = { 0, 1, 3 };
     if (argc == 5 && !strcmp(argv[1], "bars")) {
         const video_order_t o = { (uint8_t)atoi(argv[2]), (uint8_t)atoi(argv[3]), (uint8_t)atoi(argv[4]) };
-#ifdef _WIN32
-        _setmode(_fileno(stdout), _O_BINARY);
-#endif
+        binary_stdout();
         video_bars(work[0], 16, o);
         fwrite(work[0], 1, 16 * VIDEO_LINE_BYTES, stdout);
+        return 0;
+    }
+    if (argc == 2 && !strcmp(argv[1], "draw")) {
+        static video_draw_test_t t;
+        video_draw_test(&t, no_clock);
+        binary_stdout();
+        fwrite(t.image, 1, sizeof(t.image), stdout);
         return 0;
     }
     if (argc < 3 || strcmp(argv[1], "field")) return 2;
@@ -151,9 +164,9 @@ int main(int argc, char **argv) {
     const double amp = 100, noise = amp * pow(10, -snr / 20) / sqrt(2);
     video_t *v = malloc(video_size());
     const int threads = (int)NUM("threads", "0");
-    to = (video_out_t){ .begin = begin, .strip = strip, .copy = copy, .end = end };
+    to = (video_out_t){ .begin = begin, .strip = strip, .copy = copy, .end = end, .slot = slot, .put = put };
     pthread_t painters[8];
-    if (threads) { to.slot = slot; to.put = put; draw_pool_init(&pool, &to); }
+    draw_pool_init(&pool, &to);
     for (int k = 0; k < threads; k++) pthread_create(&painters[k], NULL, painter, NULL);
     video_init(v, &to, yuyv);
     double ph = 1, spent = 0; uint64_t n = 0;
@@ -170,6 +183,7 @@ int main(int argc, char **argv) {
         video_feed(v, code, PHASE_CODES, k * PHASE_CODES);
         spent += (double)(clock() - c);
     }
+    while (draw_pool_work(&pool)) { }
     over = true;
     for (int k = 0; k < threads; k++) pthread_join(painters[k], NULL);
     const video_stats_t t = video_stats(v);

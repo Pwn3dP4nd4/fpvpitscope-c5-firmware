@@ -21,3 +21,4 @@ void raw_video_packet(void *ctx, const phase_hdr_t *h, const uint8_t *codes);   
 void raw_video_off(void);                                            /* gives back the memory of H.264 */
 bool raw_video_bars(video_order_t order, bool h264, raw_video_send_t send);     /* a field with the bars of video_bars; not during a run */
 int raw_video_stats(char *s, size_t size);
+bool raw_video_draw_test(char *s, size_t size);                      /* P4VEC: video_draw_test, its CRC-32 and cycles */

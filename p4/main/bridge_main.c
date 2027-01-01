@@ -13,6 +13,7 @@
  *   P4H264 <kB/s> <QP> <yuv>   the same in H.264, two streams (h264_enc.h), never above that QP (1 to 51)
  *   P4BARS <yuv> [h264]   one such field with known colours, to find out that order
  *   P4RAW?            counters of the last VFMRAW
+ *   P4VEC             draws rows known to the tests on the host: their CRC-32, and the cycles of each part
  *   P4RESET           resets the C5 and opens the link again
  * UART0 (115200) only shows a log. */
 #include <inttypes.h>
@@ -35,7 +36,7 @@
 #include "sdio_test_proto.h"
 #include "usb_port.h"
 
-#define BRIDGE_VERSION "0.7.2"
+#define BRIDGE_VERSION "0.8.0"
 #define LINK_KHZ 40000u          /* measured without errors; the video needs 4.2 MB/s and this gives 11.9 */
 #define RD_SIZE 16384u
 #define RD_BUFS 4u
@@ -227,6 +228,7 @@ static void run_command(void) {
     else if (sscanf(command, "P4H264 %u %u %7s %c", &n, &q, how, &x) == 3 && n && n <= 20000 && q && q <= 51) raw_mode((raw_video_cfg_t){ .kBps = n, .qp_max = q }, how);
     else if (sscanf(command, "P4BARS %7s %c", how, &x) == 1) bars(how, false);
     else if (sscanf(command, "P4BARS %7s %7s %c", how, as, &x) == 2 && !strcmp(as, "h264")) bars(how, true);
+    else if (!strcmp(command, "P4VEC")) say(raw_video_draw_test(s, sizeof(s)) ? s : "ERR p4_memory\n");
     else if (!strcmp(command, "P4RESET")) { reopen = true; say("OK\n"); }
     else say("ERR p4_command\n");
     command[0] = 0;

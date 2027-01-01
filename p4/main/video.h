@@ -32,31 +32,39 @@ typedef struct {
 } video_field_t;
 
 /* A field being drawn.  The caller owns it and gives `image`; the rest belongs to video.c until `end` */
-#define VIDEO_LEVELS 4096u
 typedef struct {
     uint8_t *image; video_field_t f;
     bool have[VIDEO_STRIPS], broken;             /* broken: the run ended in the middle, it is not a picture */
     _Atomic unsigned pending, missing;           /* pending: strips to copy, and one until the last line has been found */
-    uint8_t level[VIDEO_LEVELS];                 /* luma of a frequency, from the black level */
 } video_page_t;
 
 typedef struct {
-    uint8_t *image;                              /* given by the caller, VIDEO_STRIP_BYTES */
+    uint8_t *image;                              /* given by the caller, VIDEO_STRIP_BYTES in whole cache lines */
     video_page_t *page; unsigned first;          /* its row of the picture */
+    video_order_t order;
     bool have[VIDEO_STRIP_ROWS]; _Atomic unsigned pending;               /* parts to draw, and one until its last line has been found */
 } video_strip_t;
 
+/* Subcarrier from phase 0, in 1/16384 */
+#define VIDEO_OSC 592u
+typedef struct { int16_t cos[VIDEO_OSC], sin[VIDEO_OSC]; } __attribute__((aligned(16))) video_osc_t;
+#define VIDEO_OSC_ONE 16384
+#define VIDEO_MIX_SHIFT 11                       /* of video_line_t.mix */
+
 /* A line to draw: all that is needed, so that another task can do it */
-#define VIDEO_STEPS 584u
+#define VIDEO_STEPS 640u
 typedef struct {
-    video_strip_t *strip; unsigned row; video_order_t order;             /* row: of the strip */
-    bool ntsc, colour, pair;                     /* pair: the row above has just been drawn, with colour */
-    unsigned skew; int32_t start;                /* first step in x; first pixel, in steps << 16 from there */
-    const uint8_t *level;
-    float c, s, gu, gv;                          /* oscillator at the first step, turned back; gains of U and V */
-    int8_t x[VIDEO_STEPS] __attribute__((aligned(4)));
+    int8_t x[VIDEO_STEPS] __attribute__((aligned(16)));
+    /* luma: the first pixel is the sum of taps and the four steps from luma_at; ((2 * (sum >> 5) + black) * gain) >> shift */
+    int8_t taps[4]; int16_t gain, black; uint8_t shift, luma_at;
+    /* colour: the steps from colour_at, 16 before those of the first pixels, mixed with osc and added up in boxes of 7 or 9;
+     * mix: what U and V take of the cos and of the sin */
+    bool colour, pair;                           /* pair: the row above has just been drawn, with colour */
+    uint8_t colour_at, box; const video_osc_t *osc; int16_t mix[4];
+    video_strip_t *strip; unsigned row;          /* row: of the strip */
 } video_line_t;
-typedef struct { int32_t uv[80]; } video_colour_t;                   /* of the row above */
+/* above: U and V of that row; the rest, for the work of one line */
+typedef struct { int16_t above[VIDEO_PX], mixed[2 * VIDEO_OSC], uv[VIDEO_PX + 32]; } __attribute__((aligned(16))) video_colour_t;
 
 typedef struct {
     /* Before the first row: where to draw it, or NULL to let this field pass */
@@ -64,7 +72,7 @@ typedef struct {
     video_strip_t *(*strip)(void *ctx);          /* a free one: it waits if there is none */
     void (*copy)(void *ctx, video_strip_t *s);   /* drawn: to its rows of page->image; then the strip is free and video_page_done */
     void (*end)(void *ctx, video_page_t *page);  /* all there (or broken), from the last video_page_done; it still needs video_page_finish */
-    /* Room for a line and its delivery, for others to draw both parts; NULL: drawn at once by video_feed */
+    /* Room for a line and its delivery, for others to draw both parts */
     video_line_t *(*slot)(void *ctx);
     void (*put)(void *ctx);
     void *ctx;
@@ -73,17 +81,25 @@ typedef struct {
 typedef struct { uint32_t lines, synced, drawn, relocks, fields, passed; bool locked, colour; } video_stats_t;
 
 typedef struct video video_t;
-size_t video_size(void);                         /* memory of a video_t */
+size_t video_size(void);                         /* memory of a video_t, multiple of 16 bytes */
 void video_init(video_t *v, const video_out_t *out, video_order_t order);
 void video_feed(video_t *v, const uint8_t *phase, unsigned n, uint32_t index);      /* n multiple of 4, up to PHASE_CODES */
 void video_stop(video_t *v);                     /* before another video_init: gives the field in progress back, broken */
-/* The two parts of a line, and what to call after each one (strip) and after each copy (page) */
+/* The two parts of a line (video_draw.c), and what to call after each one (strip) and after each copy (page) */
 void video_draw_luma(const video_line_t *l);
 void video_draw_colour(const video_line_t *l, video_colour_t *above);          /* in order */
+void video_draw_end(uint8_t *row, video_order_t order);                         /* both drawn: as the encoder wants them */
 void video_strip_done(video_strip_t *strip, const video_out_t *out);
 void video_page_done(video_page_t *page, const video_out_t *out);
 void video_page_finish(video_page_t *page);      /* what did not arrive repeats what is above */
 video_stats_t video_stats(const video_t *v);
+/* Eight rows made up from noise, with each way of drawing: their bytes say whether the vector instructions do what the tests
+ * on the host saw.  least: cycles of `clock` of the luma, the colour and the end of a row */
+typedef struct {
+    uint8_t image[VIDEO_STRIP_BYTES] __attribute__((aligned(16)));
+    video_osc_t osc; video_line_t line; video_colour_t work; video_strip_t strip; uint32_t least[3];
+} video_draw_test_t;
+void video_draw_test(video_draw_test_t *t, uint32_t (*clock)(void));
 /* Eight bars of known colours, to see that the JPEG encoder takes the bytes in this order; from left to right: */
 #define VIDEO_BARS 8u
 void video_bars(uint8_t *image, unsigned rows, video_order_t order);
