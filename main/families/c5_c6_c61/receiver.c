@@ -259,6 +259,9 @@ static bool ring_test(const char *line) {
 #endif
 
 static void handle_command(char *line);
+#if CONFIG_ESP_SDR_OTA
+#include "ota_command.h"
+#endif
 
 void app_main(void) {
 
@@ -321,6 +324,9 @@ static void handle_command(char *line) {
     /* ESPsoup extensions first: the three-argument SPEC lives there, the
      * six/seven-argument SPEC below is the shared spectrum protocol. */
     if(opt_command(line))return;
+#if CONFIG_ESP_SDR_OTA
+    if(ota_command(line))return;
+#endif
 #if CONFIG_ESP_SDR_SDIO_TEST
     if(sdio_test_command(line))return;
 #endif
@@ -381,6 +387,9 @@ static void handle_command(char *line) {
 #endif
 #if CONFIG_ESP_SDR_UART_ENABLED
                   " DUALSERIAL"
+#endif
+#if CONFIG_ESP_SDR_OTA
+                  " OTA"
 #endif
                   "\n";
             if(ON_SDIO) {

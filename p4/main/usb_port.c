@@ -31,7 +31,7 @@ void usb_port_init(void) {
     const tinyusb_config_cdcacm_t cdc = { .cdc_port = TINYUSB_CDC_ACM_0 };
     ESP_ERROR_CHECK(tinyusb_cdcacm_init(&cdc));
     usb_serial_jtag_driver_config_t jtag = { .tx_buffer_size = 32768,     /* two fields of P4JPEG */
-                                             .rx_buffer_size = 1024 };
+                                             .rx_buffer_size = USB_PORT_RX };
     ESP_ERROR_CHECK(usb_serial_jtag_driver_install(&jtag));
 }
 

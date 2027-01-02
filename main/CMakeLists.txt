@@ -65,6 +65,9 @@ elseif(IDF_TARGET STREQUAL "esp32c5" OR IDF_TARGET STREQUAL "esp32c6" OR IDF_TAR
         # REQUIRES is evaluated before Kconfig: the SDIO slave HAL is linked only by the profile that uses it.
         list(APPEND dependencies esp_hal_sd)
         list(APPEND sources "common/sdio_link.c")
+        # The same for the update of the firmware (ESP_SDR_OTA)
+        list(APPEND dependencies app_update esp_app_format)
+        list(APPEND sources "common/ota_receive.c")
     endif()
 endif()
 

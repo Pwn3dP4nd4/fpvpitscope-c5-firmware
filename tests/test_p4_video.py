@@ -4,10 +4,14 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
+import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'tools'))
+from bridge_test import DRAW_CRC
 PX = 544                                 # one per 0.1 us
 LEFT, ACTIVE = {'pal': 12, 'ntsc': 9}, {'pal': 520, 'ntsc': 526}         # pixels before the active line, and of it
 # (Y, U, V) of the bars at 75 %, JPEG levels
@@ -23,7 +27,7 @@ class Video(unittest.TestCase):
         cls.temp = tempfile.TemporaryDirectory()
         cls.exe = str(Path(cls.temp.name) / 'video')
         subprocess.run(['cc', '-std=gnu11', '-O2', '-Wall', '-Wextra', '-Werror', '-I' + str(ROOT / 'p4/main'), '-I' + str(ROOT / 'main/common'),
-                        '-I' + str(ROOT / 'main/families/c5_c6_c61'), str(ROOT / 'tests/video_host.c'), str(ROOT / 'p4/main/video.c'),
+                        '-I' + str(ROOT / 'main/families/c5_c6_c61'), str(ROOT / 'tests/video_host.c'), str(ROOT / 'p4/main/video.c'), str(ROOT / 'p4/main/video_draw.c'),
                         str(ROOT / 'p4/main/draw_pool.c'), '-o', cls.exe, '-lm', '-pthread'], check=True)
 
     @classmethod
@@ -134,6 +138,12 @@ class Video(unittest.TestCase):
             for k, want in enumerate(BARS):
                 at = 4 * (k * 34 + 16)
                 self.assertEqual((data[at + y], data[at + u], data[at + v]), want)
+
+    def test_what_the_board_has_to_draw(self):
+        """bridge_test.py asks the P4 for the same rows (P4VEC): its vector instructions against those of pie.h in C"""
+        rows = subprocess.run([self.exe, 'draw'], stdout=subprocess.PIPE, check=True).stdout
+        self.assertEqual(len(rows), 8 * 2 * PX)
+        self.assertEqual(f'{zlib.crc32(rows):08x}', DRAW_CRC)
 
 
 if __name__ == '__main__':

@@ -4,6 +4,7 @@ archive: libmain.a
 entries:
     if P4_APP_BRIDGE = y:
         video (noflash)
+        video_draw (noflash)
         draw_pool (noflash)
     else:
         * (default)

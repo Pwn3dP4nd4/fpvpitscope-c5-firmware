@@ -95,12 +95,29 @@ Antes comprime unas barras de color conocidas para averiguar en qué orden toma 
 - `decoder_busy`: % del tiempo que hay señal por buscar (incluye las pausas por otras tareas); `cpu_*`: % de un
   núcleo que usa cada tarea. `packet_cycles`, `luma_cycles` y `colour_cycles`: lo mínimo que tarda cada parte, sin interrupciones.
   Una línea dura unos 25400 ciclos de cada núcleo.
+
+Desde el 0.8.0 el brillo y el color se dibujan con las instrucciones vectoriales del P4 (`p4/main/pie.h` y `video_draw.c`).
+**Probado en la 1V3 el 2027-01-02** (NTSC, VTX en R6, USB a 0,97 MB/s):
+
+| | 0.7.2 | 0.8.0 |
+|---|---|---|
+| Ciclos por línea, como poco: brillo / color | 7287 / unos 17500 | 2150 / 4940 |
+| Campos/s en H.264 a 850, 400 y 220 kB/s | 30, 39 y 40 | 55, 59 y 59 |
+| Campos/s en JPEG a 850 y 220 kB/s | 31 y 40 | 35 y 60 |
+| Paquetes que el decodificador no pudo tomar | de 32 a 480 | de 24 a 29 |
+
+El decodificador ya da todos los campos de la señal: a 850 kB/s el límite es el USB. Los 24-29 paquetes (unos 5 ms) salen iguales
+en todos los modos; parece cosa del arranque, sin comprobar.
+
+En el PC esas instrucciones son las mismas operaciones en C; para saber que el chip hace lo mismo, `P4VEC`
+dibuja ocho filas conocidas y da su CRC-32, que `bridge_test.py` compara con el de las pruebas del PC antes de cada medida.
 - `passed`: campos que no se dibujaron porque no cabían por el USB o no daba tiempo.
 
 | Orden | Quién | Qué hace |
 |---|---|---|
 | `P4RAW <kB/s> <calidad mínima> [<yuv>]` | P4 | Activa el decodificador; `P4RAW 0 0` lo quita. `yuv`: sitio de Y, U y V en la imagen (`013`) |
 | `P4BARS <yuv>` | P4 | Un campo con las barras |
+| `P4VEC` | P4 | CRC-32 de ocho filas conocidas y ciclos de cada parte del dibujo. No durante un vídeo |
 | `P4RAW?` | P4 | Contadores de la última vez |
 | `VFMRAW` | C5 | Manda los paquetes (`main/common/phase_proto.h`) hasta que llegue cualquier línea. Solo por SDIO |
 
@@ -175,6 +192,42 @@ cd "$fw\p4\build-bridge-rev3"; & $py -m esptool --chip esp32p4 -p $p4 -b 460800 
 ```powershell
 cd "$fw\build-esp32c5-wtdkp4c5-s1"; & $py -m esptool --chip esp32c5 -p $c5 -b 460800 --before no-reset --after no-reset write-flash "@flash_args"
 ```
+
+## Actualizar el C5 por el USB-C, sin el adaptador
+
+Probado en la placa el 2027-01-02. El firmware del C5 se actualiza a sí mismo: recibe el fichero por el enlace de siempre, lo guarda en la
+otra ranura (`ota_0` / `ota_1`), comprueba su SHA-256 y lo arranca. Hasta entonces sigue el de antes, que no se toca. El PC lo
+confirma cuando lo ve responder; si no, al siguiente reinicio vuelve el anterior.
+
+Medido: 966752 bytes en 5,3 a 9,5 s, tres envíos sin errores. Un firmware sin confirmar cede el sitio al anterior al reiniciar, y uno
+confirmado se queda. Sin probar: un firmware que no arranca (solo imitado en el PC).
+
+Hace falta el puente 0.8.1: el controlador del USB Serial/JTAG del P4 tira sin avisar lo que no cabe en su búfer, y cada trozo del
+firmware ocupa entre 1024 y 2048 bytes. Con 1024 (0.8.0) el envío acababa en `ERR ota_data 0x1`; con 4096 (`USB_PORT_RX`), no.
+`c5_usb.ps1 -FlashP4` graba solo el P4, por el USB-C.
+
+La primera vez hace falta el adaptador, para poner un firmware que sepa hacerlo y el arranque que vuelve atrás:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File G:\DRONE\pitscope-c5-firmware\tools\c5_usb.ps1 -Flash
+```
+
+Después, con solo el USB-C J1:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File G:\DRONE\pitscope-c5-firmware\tools\c5_usb.ps1 -Write
+```
+
+Sin `-Write` solo dice qué firmware tiene. Si el C5 se queda sin ningún firmware que responda, hace falta el adaptador.
+
+El P4 no puede grabar un C5 vacío por el SDIO: la ROM del C5 solo lo admite con GPIO 26, 27 y 28 a cero («Joint Download Boot 1», guía
+de diseño de Espressif), y el P4 solo llega al GPIO 28. Probado el 2027-01-02 con `esp-serial-flasher`: no abre.
+
+| Orden al C5 | Hace |
+|---|---|
+| `OTA?` | Ranura en uso, si está confirmado (`kept`) o no (`new`), huella del firmware y sitio |
+| `OTA <bytes>` | Recibe un firmware (`main/common/ota_receive.h`) y lo deja para el próximo arranque |
+| `OTA KEEP` | Confirma el que está en marcha |
 
 ## Compilar
 

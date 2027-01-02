@@ -359,7 +359,8 @@ class FakeBridge:
         if line.startswith('VFM '):
             return VFM_START + b''.join(vfl(k) for k in range(50))
         return {'STOP': b'END VFM 50 100 0 0 1200 1200 0 stop\n', 'CAPS': b'CAPS SPEC VFM256\n', 'DSTAT?': DSTAT,
-                'TRANSPORT?': b'TRANSPORT SDIO 0\n', 'VFMZ?': b'VFMZ 1 lines 9 bytes_per_line 60.0 q_mean 7.00 retry 0 table_clears 1\n', 'INFO': b'C5SDR 6 burst 16380\n'}.get(line, b'OK\n')
+                'TRANSPORT?': b'TRANSPORT SDIO 0\n',
+                'P4VEC': f'P4VEC crc {bt.DRAW_CRC} luma_cycles 1 colour_cycles 1 end_cycles 1\n'.encode(), 'VFMZ?': b'VFMZ 1 lines 9 bytes_per_line 60.0 q_mean 7.00 retry 0 table_clears 1\n', 'INFO': b'C5SDR 6 burst 16380\n'}.get(line, b'OK\n')
 
     @property
     def in_waiting(self):
@@ -371,6 +372,16 @@ class FakeBridge:
 
     def reset_input_buffer(self):
         self.out = b''
+
+
+class Drawing(unittest.TestCase):
+    def test_rows_that_are_not_those_of_the_host_are_told(self):
+        port = FakeBridge()
+        ask = bt.Host(port)
+        self.assertEqual(bt.check_drawing(ask, lambda s: None), [])
+        answer = port.answer
+        port.answer = lambda line: b'P4VEC crc 00000001 luma_cycles 1\n' if line == 'P4VEC' else answer(line)
+        self.assertIn('00000001', bt.check_drawing(ask, lambda s: None)[0])
 
 
 class Run(unittest.TestCase):

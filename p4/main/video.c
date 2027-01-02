@@ -15,12 +15,10 @@
 #define KEEP (2u * VFP_KEEP)            /* steps of the previous window in front of the new ones: more than a line */
 #define WINDOW (KEEP + PHASE_CODES)
 #define RUNS 384u
-#define SEGS 80u                        /* colour samples: the active line and one more at each side */
-#define LINE_STEPS 567u                 /* the longest of segs * seg */
+#define COLOUR_LEAD 16                  /* steps mixed before those of the first pixels, for the filters (video_draw.c) */
 #define AHEAD 10                        /* bins after a line that must be there to draw it: the pixels go past its end */
-#define LEVEL_SHIFT 5u                  /* luma table: 1/8 of a step */
-#define LEVEL_ZERO (VIDEO_LEVELS / 2)
-#define TAB_Q 1024.0f
+#define LEVEL_SHIFT 5                   /* luma: 1/8 of a step */
+#define GAIN_SHIFT 17                   /* of the luma, or less if it does not fit in 16 bits */
 #define TURN 4294967296.0f              /* the oscillator counts turns in 32 bits */
 #define TWO_PI 6.2831853f
 #define KHZ_PER_STEP 39.0625f
@@ -31,20 +29,20 @@
 typedef struct {
     float fsc, burst_at;                /* Hz; steps after the sync edge */
     unsigned burst_n;                   /* whole cycles, so that the level of the porch does not count */
-    unsigned seg, segs;                 /* steps per colour sample, whole cycles of twice fsc (as sampled at 10 MHz): no trace of it stays */
+    unsigned box;                       /* steps of a colour sample, whole cycles of twice fsc (as sampled at 10 MHz): no trace of it stays */
     int w1, w0;                         /* luma filter [w1 w0 w1] / 256, zero at fsc */
     float white, ratio;                 /* white - black in sync depths; burst as measured, in parts of white - black */
 } standard_t;
 /* ratio: the burst lasts less than burst_n (2.0 and 2.25 us without its ramps), and in PAL cos 45 of it is seen */
-static const standard_t PAL = { 4433618.75f, 54, 27, 9, 63, 66, 124, 0.7f / 0.3f, 0.15f / 0.7f * 0.70710678f * 20 / 27 };
-static const standard_t NTSC = { 315e6f / 88, 52, 28, 7, 80, 79, 98, 2.5f, 0.2f * 22.5f / 28 };
+static const standard_t PAL = { 4433618.75f, 54, 27, 9, 66, 124, 0.7f / 0.3f, 0.15f / 0.7f * 0.70710678f * 20 / 27 };
+static const standard_t NTSC = { 315e6f / 88, 52, 28, 7, 79, 98, 2.5f, 0.2f * 22.5f / 28 };
 
 struct video {
     vf_t lines;
     video_out_t out; video_order_t order;
     const standard_t *std;
     /* window of steps */
-    int8_t step[WINDOW + 32] __attribute__((aligned(4))); int16_t bins[WINDOW / 2 + 8];
+    int8_t step[WINDOW + 80] __attribute__((aligned(4))); int16_t bins[WINDOW / 2 + 8];
     vf_run_t runs[RUNS];
     unsigned kept; uint32_t next; int64_t at; uint8_t last, mid; bool started;    /* at: number of step[0] since the start */
     unsigned blocks;
@@ -54,16 +52,13 @@ struct video {
     bool colour;
     /* field being drawn */
     video_field_t f; video_page_t *page; video_strip_t *strip; bool open; int uv_row;        /* uv_row: the last one with colour */
-    video_line_t line; video_colour_t above;                /* when nobody else draws */
+    int16_t gain; uint8_t shift;        /* luma of this field */
     uint32_t drawn, fields, passed;
 };
 
-/* cos and sin of the subcarrier from phase 0, for the bursts and the lines: [1 + n], from step -1 */
-typedef int16_t osc_t[LINE_STEPS + 2][2];
-static osc_t osc_of[2];                 /* PAL, NTSC */
-#define OSC(ntsc) ((const int16_t (*)[2])osc_of[ntsc] + 1)
+static video_osc_t osc_of[2];           /* PAL, NTSC */
 
-size_t video_size(void) { return sizeof(video_t); }
+size_t video_size(void) { return (sizeof(video_t) + 15) & ~(size_t)15; }
 
 /* ---- levels ------------------------------------------------------------- */
 static int32_t black_q8(const video_t *v) { return v->lines.pol * v->lines.blank16 * 8; }        /* bins are two steps, << 4 */
@@ -82,9 +77,9 @@ static void use_standard(video_t *v, const standard_t *s) {
 }
 
 static void fill_oscillators(void) {
-    for (unsigned n = 0; n < 2; n++) for (unsigned k = 0; k < LINE_STEPS + 2; k++) {
-        const float a = TWO_PI * fmodf((n ? NTSC : PAL).fsc / PHASE_RATE * ((int)k - 1), 1.0f);
-        osc_of[n][k][0] = (int16_t)lrintf(TAB_Q * cosf(a)); osc_of[n][k][1] = (int16_t)lrintf(TAB_Q * sinf(a));
+    for (unsigned n = 0; n < 2; n++) for (unsigned k = 0; k < VIDEO_OSC; k++) {
+        const float a = TWO_PI * fmodf((n ? NTSC : PAL).fsc / PHASE_RATE * k, 1.0f);
+        osc_of[n].cos[k] = (int16_t)lrintf(VIDEO_OSC_ONE * cosf(a)); osc_of[n].sin[k] = (int16_t)lrintf(VIDEO_OSC_ONE * sinf(a));
     }
 }
 
@@ -98,12 +93,12 @@ static void osc_rot(const video_t *v, int at, float *c, float *s) {
  * each one says the sign of V. */
 static void track_burst(video_t *v, int edge) {
     const standard_t *s = v->std;
-    const int16_t (*osc)[2] = OSC(s == &NTSC);
+    const video_osc_t *osc = &osc_of[s == &NTSC];
     const int at = edge + (int)s->burst_at;
     int32_t re = 0, im = 0; float c, d;
-    for (unsigned k = 0; k < s->burst_n; k++) { re += v->step[at + (int)k] * osc[k][0]; im -= v->step[at + (int)k] * osc[k][1]; }
+    for (unsigned k = 0; k < s->burst_n; k++) { re += v->step[at + (int)k] * osc->cos[k]; im -= v->step[at + (int)k] * osc->sin[k]; }
     osc_rot(v, at, &c, &d);
-    const float scale = 256.0f / s->burst_n, r = (re * c - im * d) * scale, i = (re * d + im * c) * scale;
+    const float scale = 1.0f / VIDEO_OSC_ONE / s->burst_n, r = (re * c - im * d) * scale, i = (re * d + im * c) * scale;
     const float mr = (r + v->pr) / 2, mi = (i + v->pi) / 2;
     v->pr = r; v->pi = i;
     const float err = atan2f(-mr, mi) / TWO_PI;                /* turns */
@@ -112,126 +107,53 @@ static void track_burst(video_t *v, int edge) {
     v->rate += (uint32_t)(int32_t)(err * 0.005f * (TURN / 640));
     v->amp += (mi - v->amp) / 16;
     v->swing += ((v->lines.line_ctr & 1 ? r : -r) - v->swing) / 16;
-    const float rel = 2 * v->amp / (TAB_Q * (float)depth_q8(v));        /* 0.34 for a burst as it should be */
+    const float rel = 2 * 256 * v->amp / (float)depth_q8(v);        /* 0.34 for a burst as it should be */
     v->colour = rel > (v->colour ? 0.06f : 0.1f);
 }
 
-/* ---- one line: luma ------------------------------------------------------ */
-/* Luma of every frequency, in 1/8 of a step from the black level */
-static void fill_levels(const video_t *v, uint8_t *level) {
-    const int32_t gain = (int32_t)(v->lines.pol * 255 * 65536.0f * (1 << LEVEL_SHIFT) / (v->std->white * (float)depth_q8(v)));
-    int32_t y = -(int32_t)LEVEL_ZERO * gain + gain / 2;
-    for (unsigned k = 0; k < VIDEO_LEVELS; k++, y += gain) level[k] = (uint8_t)(y < 0 ? 0 : y > 255 << 16 ? 255 : y >> 16);
+/* ---- luma ---------------------------------------------------------------- */
+/* Of a field: from twice 1/8 of a step to the 255 of white */
+static void set_gain(video_t *v) {
+    float gain = v->lines.pol * 255 * (float)(1 << (LEVEL_SHIFT + 16)) / (v->std->white * (float)depth_q8(v));
+    for (v->shift = GAIN_SHIFT; fabsf(gain) > INT16_MAX && v->shift > GAIN_SHIFT - 4; v->shift--) gain /= 2;
+    v->gain = (int16_t)(gain < -INT16_MAX ? -INT16_MAX : gain > INT16_MAX ? INT16_MAX : gain);
 }
 
-/* A pixel is the filter [w1 w0 w1] between two steps, that is, four of them; its weights add up to 256 and, with steps
- * from 0 to 255, two pixels fit in a word */
-void video_draw_luma(const video_line_t *l) {
-    const standard_t *s = l->ntsc ? &NTSC : &PAL;
-    const uint32_t f = ((uint32_t)l->start >> 8) & 255, w1 = (uint32_t)s->w1, w0 = (uint32_t)s->w0;
-    const uint32_t c0 = (w1 * (256 - f) + 128) >> 8, c3 = (w1 * f + 128) >> 8, c1 = (w0 * (256 - f) + w1 * f + 128) >> 8, c2 = 256 - c0 - c1 - c3;
-    const unsigned at = l->skew + (unsigned)(l->start >> 16) - 1, by = 8 * (at & 3);
-    const uint32_t *w = (const uint32_t *)(const void *)l->x + at / 4;
-    const uint8_t *const level = l->level;
-    uint8_t *restrict o = l->strip->image + l->row * VIDEO_LINE_BYTES + l->order.y;
-#define NEXT(e, o_) do { const uint32_t n_ = *++w ^ 0x80808080u, x_ = held >> by | (n_ << (31 - by)) << 1;                       \
-                         held = n_; e = x_ & 0xff00ffu; o_ = (x_ >> 8) & 0xff00ffu; } while (0)
-    uint32_t held = *w ^ 0x80808080u, e, d;                     /* e: steps 0 and 2; d: 1 and 3 */
-    NEXT(e, d);
-    for (unsigned p = 0; p < VIDEO_PX; p += 4, o += 8) {
-        uint32_t e2, d2;
-        NEXT(e2, d2);
-        const uint32_t e1 = e >> 16 | e2 << 16, d1 = d >> 16 | d2 << 16;
-        const uint32_t a = c0 * e + c1 * d + c2 * e1 + c3 * d1, b = c0 * d + c1 * e1 + c2 * d1 + c3 * e2;
-        const uint8_t y0 = level[(a & 0xffffu) >> LEVEL_SHIFT], y1 = level[(b & 0xffffu) >> LEVEL_SHIFT];
-        const uint8_t y2 = level[a >> (16 + LEVEL_SHIFT)], y3 = level[b >> (16 + LEVEL_SHIFT)];
-        o[0] = y0; o[2] = y1; o[4] = y2; o[6] = y3;
-        e = e2; d = d2;
-    }
-#undef NEXT
-}
-
-/* ---- one line: colour ---------------------------------------------------- */
-/* What the luma filter leaves, mixed down in sums of seg steps.  The filter gives nothing of the oscillator, so that
- * inside a sum mixing the steps is the same as mixing what is left; only the ends differ, by g */
-static inline __attribute__((always_inline)) void mix_line(const video_line_t *l, const standard_t *s, const unsigned seg, int32_t (*restrict z)[2]) {
-    const int16_t *restrict w = OSC(l->ntsc)[0];                /* seg: a constant in each copy, for the loop to be unrolled */
-    const int8_t *x = l->x + l->skew;
-    const int32_t w1 = s->w1;
-#define END(c) (x[0] * w[(c) - 2] - x[-1] * w[c])
-    int32_t gr = END(0), gi = END(1);
-    for (unsigned k = 0; k < s->segs; k++) {
-        int32_t re = 0, im = 0;
-#pragma GCC unroll 9
-        for (unsigned j = 0; j < seg; j++) { const int32_t a = x[j], c = w[2 * j], d = w[2 * j + 1]; re += a * c; im += a * d; }
-        x += seg; w += 2 * seg;
-        const int32_t nr = END(0), ni = END(1);
-        z[k][0] = re * 256 + w1 * (gr - nr); z[k][1] = -(im * 256 + w1 * (gi - ni));
-        gr = nr; gi = ni;
-    }
-#undef END
-}
-
-static int32_t clip_uv(float x) { return (int32_t)(x < -508 ? -508 : x > 508 ? 508 : x); }
-
-/* U and V (<< 2) of each sum, together in a word: what adds them adds both */
-static void colour_line(const video_line_t *l, const standard_t *s, int32_t (*z)[2], int32_t *restrict now) {
-    const unsigned last = s->segs - 1;
-    z[-1][0] = z[0][0]; z[-1][1] = z[0][1]; z[last + 1][0] = z[last][0]; z[last + 1][1] = z[last][1];
-    const float c = l->c, d = l->s, gu = -l->gu, gv = l->gv;
-    for (unsigned k = 0; k <= last; k++, z++) {
-        const float re = (float)(z[-1][0] + 2 * z[0][0] + z[1][0]), im = (float)(z[-1][1] + 2 * z[0][1] + z[1][1]);
-        now[k] = clip_uv(gu * (re * d + im * c)) * 65536 + clip_uv(gv * (re * c - im * d));
-    }
-}
-
-/* From the sums to the pixels, in sixteenths between each two */
-static void put_colour(const video_line_t *l, const standard_t *s, const int32_t *uv) {
-    uint8_t *u = l->strip->image + l->row * VIDEO_LINE_BYTES + l->order.u, *v = u - l->order.u + l->order.v;
-    int32_t at[SEGS], to[SEGS];
-    for (unsigned k = 0; k + 1 < s->segs; k++) { at[k] = uv[k] * 16 + (int32_t)((128u << 7 | 64) * 0x10001u); to[k] = uv[k + 1] - uv[k]; }
-    const int32_t seg = (int32_t)s->seg, step = 2 * 65536 / seg;
-    int32_t pos = (l->start + 65536) / seg - 32768;            /* the middle of the first pair of pixels; a value is that of the middle of its sum */
-    for (unsigned p = 0; p < VIDEO_PX / 2; p++, pos += step, u += 4, v += 4) {
-        const uint32_t x = (uint32_t)(at[pos >> 16] + to[pos >> 16] * ((pos >> 12) & 15));
-        *u = (uint8_t)(x >> 23); *v = (uint8_t)(x >> 7);
-    }
-}
-
-void video_draw_colour(const video_line_t *l, video_colour_t *above) {
-    const standard_t *s = l->ntsc ? &NTSC : &PAL;
-    if (!l->colour) {
-        uint8_t *o = l->strip->image + l->row * VIDEO_LINE_BYTES;
-        for (unsigned p = 0; p < VIDEO_PX / 2; p++, o += 4) o[l->order.u] = o[l->order.v] = 128;
-        return;
-    }
-    int32_t z[SEGS + 2][2], now[SEGS], both[SEGS];
-    if (l->ntsc) mix_line(l, s, 7, z + 1); else mix_line(l, s, 9, z + 1);
-    colour_line(l, s, z + 1, now);
-    for (unsigned k = 0; k < s->segs; k++) { both[k] = now[k] + (l->pair ? above->uv[k] : now[k]); above->uv[k] = now[k]; }
-    put_colour(l, s, both);
+/* A pixel is the filter [w1 w0 w1] / 256 between two steps, that is, four of them, in 1/256 that add up to 1 */
+static void set_taps(int8_t *tap, const standard_t *s, unsigned f) {
+    const unsigned w1 = (unsigned)s->w1, w0 = (unsigned)s->w0;
+    const unsigned c0 = (w1 * (256 - f) + 128) >> 8, c3 = (w1 * f + 128) >> 8, c1 = (w0 * (256 - f) + w1 * f + 128) >> 8;
+    tap[0] = (int8_t)c0; tap[1] = (int8_t)c1; tap[2] = (int8_t)(256 - c0 - c1 - c3); tap[3] = (int8_t)c3;
 }
 
 /* ---- a line for whoever draws it ----------------------------------------- */
+static int16_t mix_of(float x) { return (int16_t)lrintf(x < -INT16_MAX ? -INT16_MAX : x > INT16_MAX ? INT16_MAX : x); }
+
 static void describe_line(video_t *v, video_line_t *l, int64_t e, unsigned row) {
     const standard_t *s = v->std;
     const bool ntsc = s == &NTSC;
-    /* the active line in the middle of the pixels */
+    /* the active line in the middle of the pixels; in steps << 16 */
     const int32_t start = (int32_t)(2 * (e + VF_ACT0[ntsc ? 2 : 1])) - (int32_t)((VIDEO_PX * 65536 - 2 * (uint32_t)VF_ACTL[ntsc ? 2 : 1]) / 2);
-    const int from = (start >> 16) - (int)s->seg;             /* step of the first sum */
+    /* the middle of the first box, on that of the first two pixels, to half a step */
+    const int from = ((start + 65536) >> 16) - (int)(s->box - 1) / 2 - COLOUR_LEAD;
     const unsigned first = (unsigned)(from - 1) & ~3u;
-    l->strip = v->strip; l->row = row % VIDEO_STRIP_ROWS; l->order = v->order; l->ntsc = ntsc;
-    l->skew = (unsigned)from - first; l->start = start - from * 65536;
+    l->strip = v->strip; l->row = row % VIDEO_STRIP_ROWS;
     memcpy(l->x, v->step + first, sizeof(l->x));
     int black = (black_q8(v) + 128 * 256) >> LEVEL_SHIFT;
-    black = black < 0 ? 0 : black > (int)LEVEL_ZERO ? (int)LEVEL_ZERO : black;
-    l->level = v->page->level + LEVEL_ZERO - black;
+    black = black < 0 ? 0 : black > 2048 ? 2048 : black;
+    set_taps(l->taps, s, ((uint32_t)start >> 8) & 255);
+    l->luma_at = (uint8_t)((unsigned)(start >> 16) - 1 - first); l->gain = v->gain; l->shift = v->shift;
+    l->black = (int16_t)(2049 - 2 * black);                    /* the steps of 128 that the sign takes away, and half a unit */
     l->colour = v->colour; l->pair = v->colour && v->uv_row == (int)row - 1;
     v->uv_row = v->colour ? (int)row : -2;
     if (!v->colour) return;
-    osc_rot(v, from, &l->c, &l->s);
-    const float g = s->ratio * 255 * 4 / (4 * s->seg * v->amp);
-    l->gu = g * 1.144f; l->gv = g * 0.813f * (ntsc || (v->lines.line_ctr & 1 ? v->swing : -v->swing) > 0 ? 1 : -1);
+    l->colour_at = (uint8_t)((unsigned)from - first); l->box = (uint8_t)s->box; l->osc = &osc_of[ntsc];
+    float c, d;
+    osc_rot(v, from, &c, &d);
+    /* of a box: w1 / 256 of a step, 4 times as much in video_draw.c; to 1/32 of a level */
+    const float g = s->ratio * 255 * 32 / (s->box * v->amp) * (float)s->w1 / 256 / 4 * (1 << VIDEO_MIX_SHIFT);
+    const float gu = g * 1.144f, gv = g * 0.813f * (ntsc || (v->lines.line_ctr & 1 ? v->swing : -v->swing) > 0 ? 1 : -1);
+    l->mix[0] = mix_of(-gu * d); l->mix[1] = mix_of(gu * c); l->mix[2] = mix_of(gv * c); l->mix[3] = mix_of(gv * d);
 }
 
 static void close_strip(video_t *v) {
@@ -244,7 +166,7 @@ static void open_strip(video_t *v, unsigned row) {
     if (v->strip && v->strip->first / VIDEO_STRIP_ROWS == k) return;
     close_strip(v);
     video_strip_t *s = v->strip = v->out.strip(v->out.ctx);
-    s->page = v->page; s->first = k * VIDEO_STRIP_ROWS;
+    s->page = v->page; s->first = k * VIDEO_STRIP_ROWS; s->order = v->order;
     memset(s->have, 0, sizeof(s->have));
     atomic_store_explicit(&s->pending, 1, memory_order_relaxed);
     v->page->have[k] = true;
@@ -253,14 +175,12 @@ static void open_strip(video_t *v, unsigned row) {
 
 static void draw_line(video_t *v, int64_t e, unsigned row) {
     open_strip(v, row);
-    video_line_t *l = v->out.slot ? v->out.slot(v->out.ctx) : &v->line;
+    video_line_t *l = v->out.slot(v->out.ctx);
     describe_line(v, l, e, row);
     v->strip->have[l->row] = true;
     v->drawn++;
     atomic_fetch_add_explicit(&v->strip->pending, 2, memory_order_relaxed);
-    if (v->out.slot) { v->out.put(v->out.ctx); return; }
-    video_draw_luma(l); video_strip_done(l->strip, &v->out);
-    video_draw_colour(l, &v->above); video_strip_done(l->strip, &v->out);
+    v->out.put(v->out.ctx);
 }
 
 /* ---- strips and fields --------------------------------------------------- */
@@ -278,6 +198,7 @@ static unsigned fill_missing(uint8_t *image, size_t size, const bool *have, unsi
 
 void video_strip_done(video_strip_t *s, const video_out_t *out) {
     if (atomic_fetch_sub_explicit(&s->pending, 1, memory_order_acq_rel) != 1) return;
+    for (unsigned r = 0; r < VIDEO_STRIP_ROWS; r++) if (s->have[r]) video_draw_end(s->image + r * VIDEO_LINE_BYTES, s->order);
     const unsigned missing = fill_missing(s->image, VIDEO_LINE_BYTES, s->have, VIDEO_STRIP_ROWS);
     atomic_fetch_add_explicit(&s->page->missing, missing, memory_order_relaxed);
     out->copy(out->ctx, s);
@@ -315,7 +236,7 @@ static void begin_field(video_t *v, unsigned flags, unsigned field) {
     if (!v->page) return;
     v->page->f = v->f; v->page->broken = false;
     memset(v->page->have, 0, sizeof(v->page->have));
-    fill_levels(v, v->page->level);
+    set_gain(v);
     atomic_store_explicit(&v->page->pending, 1, memory_order_relaxed);
     atomic_store_explicit(&v->page->missing, 0, memory_order_relaxed);
 }

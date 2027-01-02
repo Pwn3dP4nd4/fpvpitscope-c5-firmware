@@ -291,9 +291,9 @@ static bool allocate(void) {
     if (!ring && !(ring = internal(RING * sizeof(packet_t)))) return false;
     if (!h264_lock && !(h264_lock = xSemaphoreCreateMutex())) return false;
     if (!coded && !(coded = psram(ROOM))) return false;
-    if (!video && !(video = heap_caps_calloc(1, video_size(), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT))) return false;
+    if (!video && !(video = heap_caps_aligned_calloc(16, 1, video_size(), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT))) return false;
     if (!pool) {
-        if (!(pool = heap_caps_calloc(1, sizeof(*pool), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT))) return false;
+        if (!(pool = heap_caps_aligned_calloc(16, 1, sizeof(*pool), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT))) return false;
         draw_pool_init(pool, &to_painters);
     }
     while (uxQueueMessagesWaiting(q_empty) < FIELDS) {
@@ -360,4 +360,16 @@ int raw_video_stats(char *s, size_t size) {
     /* % of a core during the run, interruptions included */
     for (unsigned k = 0; k < TASKS; k++) n += snprintf(s + n, size - (size_t)n, " cpu_%s %u", task_name[k], us > 0 ? (unsigned)(100ull * (task_time(k) - task_t0[k]) / (uint64_t)us) : 0);
     return n + snprintf(s + n, size - (size_t)n, "\n");
+}
+
+static uint32_t cycles(void) { return esp_cpu_get_cycle_count(); }
+
+bool raw_video_draw_test(char *s, size_t size) {
+    video_draw_test_t *t = heap_caps_aligned_calloc(16, 1, sizeof(*t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (!t) return false;
+    video_draw_test(t, cycles);
+    snprintf(s, size, "P4VEC crc %08" PRIx32 " luma_cycles %" PRIu32 " colour_cycles %" PRIu32 " end_cycles %" PRIu32 "\n",
+             esp_rom_crc32_le(0, t->image, sizeof(t->image)), t->least[0], t->least[1], t->least[2]);
+    heap_caps_free(t);
+    return true;
 }

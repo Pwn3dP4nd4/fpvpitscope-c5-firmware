@@ -10,6 +10,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* The driver of the USB Serial/JTAG drops, without a word, what the host sends and does not fit before the bridge reads it.
+ * The longest that comes without waiting for an answer: a piece of a firmware for the C5, up to 2048 (ota_receive.h) */
+#define USB_PORT_RX 4096u
+
 void usb_port_init(void);
 size_t usb_port_read(uint8_t *buf, size_t size);     /* does not wait */
 /* Waits for room.  Without any progress for 500 ms (nobody reads) it gets stuck (told once) and drops everything until
