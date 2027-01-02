@@ -36,7 +36,7 @@
 #include "sdio_test_proto.h"
 #include "usb_port.h"
 
-#define BRIDGE_VERSION "0.8.0"
+#define BRIDGE_VERSION "0.8.1"
 #define LINK_KHZ 40000u          /* measured without errors; the video needs 4.2 MB/s and this gives 11.9 */
 #define RD_SIZE 16384u
 #define RD_BUFS 4u
