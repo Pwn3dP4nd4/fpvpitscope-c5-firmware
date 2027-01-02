@@ -72,6 +72,14 @@ menu "ESP-SDR transport"
             GPIO 13 and 14 leave the USB Serial/JTAG, which has no connector
             on this board.
 
+    config ESP_SDR_OTA
+        bool "Update of the firmware through the protocol"
+        depends on ESP_SDR_BOARD_WTDKP4C5_S1
+        default y
+        help
+            The OTA commands (families/c5_c6_c61/ota_command.h). They need two
+            app slots and BOOTLOADER_APP_ROLLBACK_ENABLE.
+
     config ESP_SDR_SDIO_TEST
         bool "Speed test of the SDIO link to the ESP32-P4"
         depends on ESP_SDR_SDIO

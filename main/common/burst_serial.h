@@ -33,6 +33,7 @@ bool burst_serial_stop_requested(void);
  * are free-running byte counters); start returns false on other ports. */
 #include <stdint.h>
 int burst_serial_try_send(const void *data, size_t size);
+int burst_serial_read(void *buf, size_t size);      /* without waiting: bytes copied */
 bool burst_serial_poll_run_line(char *buf, size_t capacity);
 void burst_serial_drain_stop(void);
 bool burst_serial_ring_start(const uint8_t *buf, unsigned size, volatile unsigned *head, volatile unsigned *tail);

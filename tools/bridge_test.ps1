@@ -24,14 +24,7 @@ $repo = Split-Path $PSScriptRoot
 . "$PSScriptRoot\board_ports.ps1"
 
 if ($Flash) {
-    if (-not $C5) { $C5 = Find-Port 'C5' $UsbId.C5 }
-    if (-not $P4) { $P4 = Find-Port 'P4' $UsbId.P4 }
-    Write-Host "Grabar: C5 en $C5, P4 en $P4"
-    # El P4 se queda parado mientras se graba el C5: su puente no toca el SDIO entre medias
-    Write-Firmware 'esp32p4' $P4 "$repo\p4\build-bridge-rev3" 'p4-fabrica.bin' @('--after', 'no-reset')
-    Write-Firmware 'esp32c5' $C5 "$repo\build-esp32c5-wtdkp4c5-s1" 'c5-fabrica.bin' @('-b', '460800')
-    if (Invoke-Python $repo @('-m', 'esptool', '--chip', 'esp32p4', '-p', $P4, 'flash-id')) { throw 'El P4 no arranca: pulsa su boton EN.' }
-    if (-not $DryRun) { Start-Sleep 6 }                        # el puerto USB vuelve a aparecer y el P4 abre el SDIO
+    Write-Bridge $C5 $P4
 }
 
 # El USB 2.0 rapido si la placa lo tiene en un conector; si no, el USB Serial/JTAG

@@ -251,6 +251,11 @@ void burst_serial_ring_stop(void) {
 #endif
 }
 
+int burst_serial_read(void *buf, size_t size) {
+    const int n = read_port(active_port, buf, size);
+    return n > 0 ? n : 0;
+}
+
 /* Non-blocking line reader for long-running commands: true once a complete
  * line is in buf (NUL-terminated, carriage returns dropped). */
 bool burst_serial_poll_run_line(char *buf, size_t capacity) {
