@@ -9,6 +9,15 @@ USB da 0,96 MB/s o solo 0,27 según el puerto del PC: en este, con dos controlad
 (0,66 MB/s), 10578 tramas sin daños ni pérdidas; el C5 tiró 609 líneas por CPU y se reenganchó 13 veces, sin saber por qué.
 El High Speed está sin probar. Las medidas del SDIO: [sdio-speed-test.md](sdio-speed-test.md).
 
+## Instalar
+
+Lo fácil: el [instalador web](https://pwn3dp4nd4.com/FPV-PitScope/c5-firmware/#wtdkp4c5-s1), con Chrome o Edge en un ordenador y la
+placa por el USB-C J1. Si el C5 ya sabe actualizarse, basta ese cable. Si no (la primera vez), la página lo dice sin escribir
+nada y pide un adaptador serie en la UART del C5 (J7). Solo para el módulo N16R32X (P4 v3.0 o posterior).
+
+Probado en la placa el 2027-01-02 con solo el USB-C: grabó el P4, actualizó el C5 y el vídeo va en FPV-PitScope. El camino con
+adaptador desde la web está sin probar.
+
 ## Por qué USB sale
 
 | USB del P4 | Dónde está | Qué cabe |
@@ -237,7 +246,8 @@ En una consola con ESP-IDF (apartado 4 de la otra guía). C5; la carpeta de sali
 cd G:\DRONE\pitscope-c5-firmware; python tools/build_firmware.py --profile esp32c5-wtdkp4c5-s1 --version dev --output artifacts
 ```
 
-P4 del módulo N16R32X (para un N16R32, cambiar `rev3` por `rev1`):
+El P4 del módulo N16R32X, como en la release, con `--profile esp32p4-wtdkp4c5-s1`. Para probar cambios, a mano (para un N16R32,
+cambiar `rev3` por `rev1`):
 
 ```powershell
 cd G:\DRONE\pitscope-c5-firmware\p4; idf.py -B build-bridge-rev3 '-DSDKCONFIG=build-bridge-rev3/sdkconfig' '-DSDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.defaults.rev3;sdkconfig.defaults.bridge' build
@@ -263,8 +273,8 @@ Si la carpeta es de antes de un cambio en `sdkconfig.defaults*`, borrar su `sdkc
 
 ## Particiones
 
-Los dos chips tienen dos ranuras de firmware y `otadata`, para una futura actualización por USB que **no está hecha**.
-Ahora arranca siempre la primera. La NVS está en `0x9000`.
+Los dos chips tienen dos ranuras de firmware y `otadata`. El C5 usa las dos para actualizarse por el USB-C; el P4 se graba con
+esptool y arranca siempre la primera. La NVS está en `0x9000`.
 
 | Chip | Tabla | Ranuras |
 |---|---|---|

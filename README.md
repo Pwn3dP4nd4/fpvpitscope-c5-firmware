@@ -26,16 +26,17 @@ ESP32-C5 boards with a **native USB** port and 2 MB of flash or more. Tested on 
 and on the Seeed Studio XIAO ESP32-C5 (chip rev 1.0).
 
 **Wireless-Tag WTDKP4C5-S1** (ESP32-C5 plus ESP32-P4): the P4 decodes the video in full colour, 544 px per line,
-and sends it in JPEG or H.264. It has its own firmware for both chips, which has no release yet and has to be
-built: [guide](docs/p4-bridge.md) (in Spanish), [measurements](https://github.com/Pwn3dP4nd4/fpvpitscope-c5-firmware/wiki/WTDKP4C5-S1-board).
+and sends it in JPEG or H.264. It has its own firmware for both chips, in the same release:
+[guide](docs/p4-bridge.md) (in Spanish), [measurements](https://github.com/Pwn3dP4nd4/fpvpitscope-c5-firmware/wiki/WTDKP4C5-S1-board).
 Tested on version 1V3 with the N16R32X module.
 
 ## Install
 
 * **Web installer** (Chrome or Edge on a computer, Web Serial):
   [pwn3dp4nd4.com/FPV-PitScope/c5-firmware](https://pwn3dp4nd4.com/FPV-PitScope/c5-firmware/), also in
-  FPV-PitScope under **Help**. It flashes a fixed release and checks its SHA-256.
-* **esptool**, from the files of the [latest release](https://github.com/Pwn3dP4nd4/fpvpitscope-c5-firmware/releases/latest)
+  FPV-PitScope under **Help**. It flashes a fixed release and checks its SHA-256. For the WTDKP4C5-S1, choose it
+  under *Board*: both chips through its USB-C J1. The first time, the C5 also needs a serial adapter on J7.
+* **esptool**, for a board with only an ESP32-C5, from the files of the [latest release](https://github.com/Pwn3dP4nd4/fpvpitscope-c5-firmware/releases/latest)
   (`bootloader.bin`, `partition-table.bin`, `pitscope-c5-firmware-<version>-esp32c5.bin`, `flash_args`) in one
   folder:
 
@@ -65,8 +66,10 @@ Details and measurements in [docs/espsoup-c5.md](docs/espsoup-c5.md).
 ## Releases and building
 
 A tag `v<version>` that matches `FWOPT_VERSION` (`main/families/c5_c6_c61/c5_opt_caps.h`) makes the CI build
-and publish the release files (images, `manifest.json`, `flash_args`, `SHA256SUMS`). The CI builds only the
-ESP32-C5 profile: the code of the other chips comes unchanged from ESPsoup / ESP-SDR and is not built or tested
+and publish the release files (images, `manifest.json`, `flash_args`, `SHA256SUMS`), with the notes in
+`docs/release-notes/v<version>.md`. The files of the WTDKP4C5-S1 start with `wtdkp4c5-s1-` and are listed in
+`manifest-wtdkp4c5-s1.json` ([tools/board_release.py](tools/board_release.py)). The CI builds only the ESP32-C5
+and both chips of the WTDKP4C5-S1: the code of the other chips comes unchanged from ESPsoup / ESP-SDR and is not built or tested
 here.
 
 To build it yourself, check out the ESP-IDF commit pinned for `esp32c5` in
@@ -76,6 +79,8 @@ To build it yourself, check out the ESP-IDF commit pinned for `esp32c5` in
 git submodule update --init
 python tools/build_firmware.py --profile esp32c5 --version dev --output artifacts
 ```
+
+The profiles of the WTDKP4C5-S1 are `esp32c5-wtdkp4c5-s1` and `esp32p4-wtdkp4c5-s1`.
 
 `python3 -m unittest discover -s tests` runs the host checks.
 

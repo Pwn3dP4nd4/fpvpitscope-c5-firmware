@@ -23,10 +23,10 @@ jobs:
           submodules: recursive
       - name: Test artifact export
         run: python3 -m unittest discover -s tests
-      # pitscope-c5: only the ESP32-C5 profile (FPV-PitScope uses no other chip)
+      # pitscope-c5: only what FPV-PitScope uses, the ESP32-C5 boards and both chips of the WTDKP4C5-S1
       - id: catalog
         run: |
-          matrix=$(python3 tools/build_firmware.py --matrix | python3 -c 'import json,sys; m=json.load(sys.stdin); m["include"]=[p for p in m["include"] if p["id"]=="esp32c5"]; assert m["include"]; print(json.dumps(m,separators=(",",":")))')
+          matrix=$(python3 tools/build_firmware.py --matrix | python3 -c 'import json,sys; m=json.load(sys.stdin); m["include"]=[p for p in m["include"] if p["id"] in ("esp32c5","esp32c5-wtdkp4c5-s1","esp32p4-wtdkp4c5-s1")]; assert len(m["include"])==3; print(json.dumps(m,separators=(",",":")))')
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
 
   build:
@@ -79,6 +79,7 @@ jobs:
         run: |
           version=$(sed -n 's/^#define FWOPT_VERSION "\(.*\)"$/\1/p' main/families/c5_c6_c61/c5_opt_caps.h)
           [ "v$version" = "$TAG" ] || { echo "tag $TAG does not match FWOPT_VERSION $version" >&2; exit 1; }
+          [ -s "docs/release-notes/$TAG.md" ] || { echo "docs/release-notes/$TAG.md is missing" >&2; exit 1; }
           python3 tools/espsoup_release.py --build-dir build-esp32c5 --version "$version" --idf "$IDF_REF" --output release
       - name: Upload release files
         if: startsWith(github.ref, 'refs/tags/v') && matrix.id == 'esp32c5'
@@ -112,15 +113,24 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           name: release
           path: release
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: firmware-*-wtdkp4c5-s1
+          path: board
+      - name: Add the two firmwares of the WTDKP4C5-S1
+        run: |
+          python3 tools/board_release.py --c5 board/firmware-esp32c5-wtdkp4c5-s1 --p4 board/firmware-esp32p4-wtdkp4c5-s1 --release release
       - name: Create the release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
           cd release && sha256sum -c SHA256SUMS
-          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "pitscope-c5 firmware $TAG (ESP32-C5)" \
-            --notes-file README.md *
+          cat "../docs/release-notes/$TAG.md" README.md > ../notes.md
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "pitscope-c5 firmware $TAG" \
+            --notes-file ../notes.md *
