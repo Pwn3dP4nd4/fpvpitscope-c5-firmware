@@ -108,6 +108,16 @@
       "allow_larger_flash": true,
       "preview": false,
       "sdkconfig": ["sdkconfig.defaults.esp32c5", "sdkconfig.defaults.esp32c5-wtdkp4c5-s1", "sdkconfig.defaults.esp32c5-sdiotest"]
+    },
+    {
+      "id": "esp32p4-wtdkp4c5-s1",
+      "target": "esp32p4",
+      "label": "ESP32-P4 v3.0 or later of the Wireless-Tag WTDKP4C5-S1 (module N16R32X), USB bridge",
+      "idf_ref": "25fe69f946311abdaf9ad56591f25fedbc20ac98",
+      "allow_larger_flash": true,
+      "preview": false,
+      "project": "p4",
+      "sdkconfig": ["p4/sdkconfig.defaults", "p4/sdkconfig.defaults.rev3", "p4/sdkconfig.defaults.bridge"]
     }
   ],
   "unavailable": {}
